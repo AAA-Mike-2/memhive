@@ -1,0 +1,95 @@
+# MemHive — 内存中心的小显存训练架构
+
+面向 **1TB 主机内存 + 8GB 显存** 的小电脑：训练状态常驻主机内存，GPU 只做逐层流式计算。
+核心结论：**8GB 显存决定“一层能算多大”，1TB 内存决定“模型能有多大”。**
+
+## 1. 架构
+
+| 资源 | 放什么 | 大小口径 |
+|---|---|---|
+| 主机内存（1TB） | fp32 主权重 P、梯度 G、AdamW m/v、可选 EMA 影子权重、层间激活 | `16 B/参数`（开 EMA `20 B/参数`） |
+| 显存（8GB） | 当前层 bf16 权重 + 当前层激活/重算中间量 + 小 pinned 缓冲 | 单层权重约 `24·d²` 字节（d_ff≈2.67d）+ `O(B·T·d)` 激活 |
+| 主机↔GPU | 每层 fp32→bf16 后 H2D，前向一次、反向一次 | 每步约 `8P` 字节 |
+
+单个训练步：
+1. 前向：逐层从主机内存取一层 bf16 权重，`no_grad` 计算，层输出 `h_l` 卸载回主机（不留 GPU autograd 图）；
+2. 反向：逆序逐层重算该层，`torch.autograd.grad` 取 `dh` 与该层梯度，梯度累加到主机 fp32；
+3. 优化器：AdamW 全部在主机 CPU 上更新，可选 EMA 影子权重（`d=min(decay,(1+t)/(10+t))`）。
+
+容量公式：
+- 1TB 机器约 900GB 可用 → 无 EMA 约 **56B 参数**，含 EMA 约 **45B 参数**（公式推算，原型未实测到该规模）。
+- 8GB 留 2GB 给激活/系统 → 单层 `d` 上限约 15,800（理论），d=2048/4096 时单层 bf16 仅 0.10/0.40 GB。
+
+## 2. 实测（RTX 5060 Laptop 8GB，tiny shakespeare 字节级）
+
+模型：vocab=256，d=256，4 层，d_ff=682，3.277M 参数，seq=64，batch=16，lr=3e-3，400 步。
+
+| 方案 | wall | tok/s | 峰值显存 | 验证 ppl（live / EMA） |
+|---|---|---|---|---|
+| 全 GPU fp32 基线 | 7.96 s | 51,447 | 160.9 MB | 训练 loss 5.5818→2.2839 |
+| MemHive + prefetch + EMA0.99 | 25.37 s | 16,147 | 41.7 MB | 9.25 / 8.84 |
+| MemHive 同步（无 prefetch） | 18.26 s | 22,435 | 41.7 MB | 9.25 / 8.84 |
+| MemHive 无 EMA（prefetch） | 24.44 s | 16,759 | 41.7 MB | 9.25 / — |
+
+阶段耗时（prefetch+EMA，400 步）：fwd 4.85 s、bwd 17.43 s、opt 1.86 s、h2d_wait 0.45 s。
+1600 步全 GPU 基线：34.14 s、47,991 tok/s、峰值显存 160.9 MB；MemHive 107.02 s、15,309 tok/s、41.7 MB。
+
+### 深度扩展审计（d=256，seq=64，batch=16，3 步）
+
+| 层数 | 参数 | fp32 状态 | 全 GPU 峰值显存 | MemHive 峰值显存 | MemHive RSS |
+|---|---|---|---|---|---|
+| 4 | 3.28M | 52.4 MB | 157.0 MB | 40.9 MB | 289 MB |
+| 16 | 12.7M | 203.4 MB | 542.8 MB | 40.9 MB | 211 MB |
+| 64 | 50.5M | 807.4 MB | 2086.2 MB | 40.9 MB | 872 MB |
+| 128 | 100.8M | 1612.7 MB | 4144.0 MB | 40.9 MB | 1820 MB |
+| 192 | 151.1M | 2418.0 MB | 6201.9 MB | 40.9 MB | 2848 MB |
+| 256 | 201.5M | 3223.3 MB | 8259.7 MB | 40.9 MB | 3835 MB |
+
+- MemHive 峰值显存恒为 **40.9 MB**，与层数无关（回归斜率≈0）；RSS 线性增长（约 15 MB/层）。
+- 全 GPU 峰值显存线性增长（约 32 MB/层），256 层时 8259.7 MB 已超 8GB 卡可用显存。
+- **交叉点在约 230–256 层、180–200M 参数（d=256）**——这就是“1TB 内存买模型规模”的实测证据。
+
+### EMA 配对多 seed（同初始化、同 token，800/1600 步）
+
+1600 步、warmup 调度、3 seeds 平均 ppl：live 6.655；decay 0.99 → 6.307（−0.348）；0.999/0.9999 → 6.332（−0.322，warmup 把两者钳制在同一轨迹）。
+800 步、无 warmup、3 seeds 平均：decay 0.99 → 7.486（live 7.888，−0.402）；decay 0.999 → 10.510（+2.622，随机初始化残留导致严重滞后）。
+
+## 3. 正确性
+
+原 `engine.py` 的交叉熵目标就是输入 token 本身（未做 next-token 平移），模型实际在学恒等复制。修复为 `logits[:, :-1]` 对 `x_ids[:, 1:]` 后：
+- fp32 与全 GPU 参考逐步 loss 完全一致，3 步后参数最大差 1.3e-7；
+- bf16 模式 loss 差 0.0018、参数差 0.0167（舍入预期）。
+
+## 4. 文件
+
+- `memhive/model.py`：模型定义（RMSNorm + RoPE + 因果自注意力 + SwiGLU）
+- `memhive/engine.py`：MemHiveTrainer（主机 fp32 主权重/梯度/AdamW/EMA、逐层 bf16 前向与重算反向、可选双缓冲预取、流式 eval_loss）
+- `bench/train_shakespeare.py`：端到端训练 + 全 GPU 基线
+- `bench/scaling.py`：深度/显存/内存扩展审计
+- `bench/ema_paired.py`：配对多 seed EMA 对照
+- `docs/architecture.md`：完整架构文档
+- `results/`：原始结果 JSON 与日志
+
+## 5. 运行
+
+```powershell
+$env:PYTHONPATH="D:\DeepSeek对话\memhive;D:\DeepSeek对话\memhive\bench"
+python bench\train_shakespeare.py --steps 400 --batch 16 --seq 64 --ema 0.99 --prefetch --baseline
+python bench\scaling.py --layers_list 4 16 64 128 256 --steps 3
+python bench\ema_paired.py --steps 1600 --seeds 0 1 2 --decays 0.99 0.999 --warmup
+```
+依赖：Python 3.12、PyTorch 2.11（CUDA）、psutil。
+
+## 6. 已知限制
+
+- 3.28M 参数下卸载只有成本（0.31x 全 GPU 吞吐）；收益从模型超出显存（约 180–200M 参数）开始。
+- prefetch 线程版反而比同步版慢（25.4s vs 18.3s）：GIL 与逐层小 kernel 开销盖过拷贝重叠；需改 CUDA event 拆账与单线程流水。
+- 逐层 `autograd.grad` 的 Python 开销大（bwd 占大头）；下一步是**无状态层模板 + 显式反向**（MegaTrain, arXiv:2604.05091）与**主机 Adam 与 GPU 反向按层重叠**。
+- 尚未做 ZeRO-Offload / 激活检查点对照、多 seed 交叉配对。
+
+## 7. 参考
+
+- MegaTrain, arXiv:2604.05091（主机内存存状态、逐层流式、双缓冲、无状态层模板）
+- Horizon-LM, arXiv:2602.04816（已撤稿，反例：吞吐/显存报告须可复现）
+- ZeRO-Offload, https://www.deepspeed.ai/tutorials/zero-offload/
+- EMA: arXiv:2411.18704；BEMA: arXiv:2508.00180

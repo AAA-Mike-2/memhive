@@ -1,0 +1,62 @@
+[
+  {
+    "layers": 4,
+    "params_m": 3.277056,
+    "fp32_state_mb": 52.432896,
+    "full_peak_mb": 157.0,
+    "full_wall_s": 14.94,
+    "mh_peak_mb": 40.9,
+    "mh_wall_s": 0.26,
+    "mh_rss_mb": 289.4
+  },
+  {
+    "layers": 8,
+    "params_m": 6.422784,
+    "fp32_state_mb": 102.764544,
+    "full_peak_mb": 285.6,
+    "full_wall_s": 0.22,
+    "mh_peak_mb": 40.9,
+    "mh_wall_s": 0.23,
+    "mh_rss_mb": 99.7
+  },
+  {
+    "layers": 16,
+    "params_m": 12.71424,
+    "fp32_state_mb": 203.42784,
+    "full_peak_mb": 542.8,
+    "full_wall_s": 0.22,
+    "mh_peak_mb": 40.9,
+    "mh_wall_s": 0.43,
+    "mh_rss_mb": 211.2
+  },
+  {
+    "layers": 32,
+    "params_m": 25.297152,
+    "fp32_state_mb": 404.754432,
+    "full_peak_mb": 1057.3,
+    "full_wall_s": 0.4,
+    "mh_peak_mb": 40.9,
+    "mh_wall_s": 0.9,
+    "mh_rss_mb": 412.8
+  },
+  {
+    "layers": 64,
+    "params_m": 50.462976,
+    "fp32_state_mb": 807.407616,
+    "full_peak_mb": 2086.2,
+    "full_wall_s": 0.79,
+    "mh_peak_mb": 40.9,
+    "mh_wall_s": 1.83,
+    "mh_rss_mb": 871.9
+  },
+  {
+    "layers": 128,
+    "params_m": 100.794624,
+    "fp32_state_mb": 1612.713984,
+    "full_peak_mb": 4144.0,
+    "full_wall_s": 2.21,
+    "mh_peak_mb": 40.9,
+    "mh_wall_s": 3.68,
+    "mh_rss_mb": 1819.9
+  }
+]
