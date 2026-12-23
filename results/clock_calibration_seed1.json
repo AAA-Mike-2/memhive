@@ -1,0 +1,71 @@
+{
+  "args": {
+    "steps": 800,
+    "batch": 32,
+    "seq": 32,
+    "lr": 0.003,
+    "d_model": 64,
+    "n_states": 8,
+    "period": 4,
+    "vocab": 32,
+    "n_train": 4096,
+    "n_val": 512,
+    "seed": 1,
+    "modes": "independent,partial1bit,full",
+    "device": "cuda",
+    "out": "results/clock_calibration_seed1.json"
+  },
+  "runs": {
+    "independent": {
+      "ce_true": 3.1630711555480957,
+      "ce_zero": 3.163632869720459,
+      "ce_perm": 3.1634912490844727,
+      "ce_marg": 3.163300395011902,
+      "C": 0.0005617141723632812,
+      "C_perm": 0.0004200935363769531,
+      "C_marg": 0.00022923946380615234,
+      "mode": "independent",
+      "steps": 800,
+      "train_seconds": 138.35101413726807,
+      "n_params": 42436,
+      "oracle_nll_clock": 3.7179771289229393,
+      "oracle_nll_marg": 3.7179771289229393,
+      "oracle_mi_nats": 0.0,
+      "C_over_mi": 561714.1723632812
+    },
+    "partial1bit": {
+      "ce_true": 2.7818589210510254,
+      "ce_zero": 2.925830125808716,
+      "ce_perm": 3.204686403274536,
+      "ce_marg": 3.1901280283927917,
+      "C": 0.14397120475769043,
+      "C_perm": 0.42282748222351074,
+      "C_marg": 0.40826910734176636,
+      "mode": "partial1bit",
+      "steps": 800,
+      "train_seconds": 124.31903076171875,
+      "n_params": 42436,
+      "oracle_nll_clock": 3.6922370716929436,
+      "oracle_nll_marg": 3.7039336264133453,
+      "oracle_mi_nats": 0.011696554720401764,
+      "C_over_mi": 12.308855744210563
+    },
+    "full": {
+      "ce_true": 2.2931854724884033,
+      "ce_zero": 3.054811954498291,
+      "ce_perm": 3.2523531913757324,
+      "ce_marg": 3.258542239665985,
+      "C": 0.7616264820098877,
+      "C_perm": 0.9591677188873291,
+      "C_marg": 0.9653567671775818,
+      "mode": "full",
+      "steps": 800,
+      "train_seconds": 125.35955548286438,
+      "n_params": 42436,
+      "oracle_nll_clock": 3.5164136588573456,
+      "oracle_nll_marg": 3.7000645846128464,
+      "oracle_mi_nats": 0.1836509257555008,
+      "C_over_mi": 4.147142078792789
+    }
+  }
+}
