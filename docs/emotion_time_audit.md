@@ -2,7 +2,7 @@
 
 > 问题：MemHive 里的「情绪模块」和「时间模块」是否正常工作？后续要接外部系统与模板、构建有时间观念和情绪感受的类人系统，缺什么？
 >
-> 结论先行：**时间模块（ClockStream）的“短程相位跟踪”机制与因果性已验证为正常，但只在一个合成 HMM 测试台、只有相位（t mod 4）有效；绝对时间外推在 tick≈8000–10000 处失效。情绪模块数值上自洽，但只是“机制原型”，没有接入任何训练流程、没有真实情绪数据、两个对外 API 一个是 NotImplementedError 一个是坏的——判定“未接入/不可用”。**
+> 结论先行：**时间模块（ClockStream）的“短程相位跟踪”机制与因果性已验证为正常，但只在一个合成 HMM 测试台、只有相位（t mod 4）有效；绝对时间外推在 tick≈8000–10000 处失效（v2 已修复：去掉无界 `ticks/1000` 漂移项后 offset 0–50000 的 CE 不变，见 `docs/agency.md` 3.3）。情绪模块数值上自洽，但只是“机制原型”，没有接入任何训练流程、没有真实情绪数据、两个对外 API 一个是 NotImplementedError 一个是坏的——判定“未接入/不可用”。**
 
 > 表述边界（评审修正）：以上只证明“低秩权重注入通路可微、可控、非随机”，不是情绪效度，不能据此称模型有“情绪感受”；`e=0` 恒等、剂量单调是机制检验，不是情绪语义证据。tick 偏移 10000 失效是训练范围外推、失败点在无界 `ticks/1000` 特征，取模恢复 CE 不等于“绝对时间能力整体失效”，也未证明 Transformer 没有时间观。时间结论目前仅限合成 HMM、短程相位。
 
@@ -89,6 +89,8 @@
 
 把偏移 10000 的 tick 取模回 [0,4)（相位完全相同、只去掉漂移）后 CE 回到 2.2939（精确复原）。所以**退化完全由 `ticks/1000` 外推导致**，不是相位编码坏了。以 100 tick/s 计，10000 tick 约 100 秒；训练见过的漂移范围是 0.035，外推到 10 就坏——外推倍数约 285 倍。
 
+**已修复（v2，见 `docs/agency.md` 3.3）**：`clock_features` 默认不再含漂移项（`drift=False` 最后一位恒 0），先取模再算 sin/cos；旧 ckpt 经 `config_from_checkpoint()` 自动补 `clock_drift=True` 保持可复现。重训 v2：val CE 2.2926，置零 2.9794，offset 1000/5000/8000/10000/20000/50000 全部 2.2926（回归测试 `bench/test_clock_regression.py` 通过）。**修复只消除无界漂移导致的外推失效，不新增绝对时间/时长能力**——v2 仍只是周期相位时钟。
+
 **判定：时间模块 = “短程相位时钟”正常且有因果证据；不是可用的“时间观念”模块。** 它没有真实墙钟/日期/时长估计、没有绝对时间戳的尺度不变编码、没有跨会话持久时间线、没有事件间隔/截止/等待等语义；只在 91k 参数的合成 HMM 上验证，尚未迁移到文本模型或第一版 17.3M 模型。
 
 ---
@@ -96,7 +98,7 @@
 ## 3. 要构建“有时间观念、有情绪感受”的系统还缺什么
 
 ### 3.1 时间侧
-1. **修漂移项**：`clock_features` 的 `ticks/1000` 改成周期安全的形式（如只保留相位，或对绝对时间做对数/分桶编码），或训练时覆盖足够大的 tick 范围；先加一个“长时外推”回归测试（offset 10000 CE 不高于置零）。
+1. ~~**修漂移项**~~（已完成，v2）：`clock_features` 默认周期安全，旧 ckpt 兼容，回归测试已加。**剩余**：真实墙钟/日期编码（绝对时间需另加单调时钟或时间戳分桶/对数编码）、训练时覆盖足够大 tick 范围。
 2. **真实时间接口**：系统时钟/日期/时区/会话开始时间 → 特征；区分 wall-clock 时间、事件时间、对话轮次时间。
 3. **时间语义头**：时长估计、先后顺序、等待/截止、“多久之前”的检索；与外部记忆（MemHive 的 host 存储）挂钩的带时间戳记忆条目。
 4. **接入文本模型**：ClockStream 只是合成 HMM 上的 GRU；要在第一版 Transformer 的 token 流上做时钟条件化（位置编码之外的时间通道），并重跑因果探针与 C 校准。
@@ -121,7 +123,7 @@
 | 情绪 `emotion.py` | 恒等/线性/梯度/剂量响应通过 | 仅合成 e 的 logit 扰动；无真实情绪语义 | 未接入训练与 ckpt；2 个 API 一个 NotImplementedError 一个 TypeError | **未完成（原型）** |
 | 时间 `agency.py` ClockStream | 91.3k GRU，周期 4 相位编码正常 | 置零 +0.84、置换 +1.17、偏移 +1.63 nats；多种子稳定；C 指标有标尺 | 仅合成 HMM；未接入文本模型 | **短程相位正常** |
 | 时间 `clockdiag.py` | 三档 MI 校准、置换/边缘基线 | C 排序与零点跨 seed 稳定 | 仅用于合成 HMM | **正常（诊断工具）** |
-| 绝对时间外推 | `ticks/1000` 漂移项 | 偏移 1000 仍好，8000 失效，10000 差于置零 | — | **不正常（限制）** |
+| 绝对时间外推 | `ticks/1000` 漂移项 | 偏移 1000 仍好，8000 失效，10000 差于置零 | — | **v1 不正常；v2 已修复**（offset 0–50000 CE 不变） |
 
 ## 5. 复现
 
@@ -131,4 +133,6 @@ python bench\audit_emotion_time.py --out results\emotion_time_audit.json
 python bench\emotion_test.py --d 64 --layers 2 --heads 4 --vocab 256 --seq 32
 python bench\emotion_compare.py --d 64 --layers 2 --heads 4 --vocab 256 --seq 32
 python bench\check_clock_perm.py
+python bench\test_clock_regression.py   # v2 回归：周期不变性 + offset 1000..50000 CE 不变
+python bench\train_agency.py --steps 1500 --batch 32 --seq 32 --lambda_act 0.5 --lambda_ent 0.001 --save_ckpt results\ckpt_clock_agency_v2.pt --out results\agency_clock_agency_v2.json
 ```

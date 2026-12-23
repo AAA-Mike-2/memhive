@@ -85,6 +85,31 @@ x_t ──► tok_emb ───────────────────�
    贪心策略 97% 选 action 3，平均奖励 −0.1429。动作对状态确有实质影响，策略学到了“哪个动作让状态最可预测”。
 5. **自反馈流非退化**：policy 流 400 tick：token 熵 3.314、distinct-2 0.675、4-gram 重复 0.75%、phase-MI 0.567 bits；state norm 8.42。
 
+### 3.3 时钟漂移修复与长时外推回归（v2）
+
+**问题**：旧 `clock_features` 的最后一个特征是 `ticks/1000`，训练只见过 tick ≤ 35（漂移 ≤ 0.035），外推到 offset 10000 时漂移到 10，把周期特征也带偏——offset 10000 的 CE 3.3041 比时钟置零（3.1378）还差。
+
+**修复**（`memhive/agency.py`）：
+- 新增 `AgencyConfig.clock_drift: bool = False`；`clock_features(..., drift=False)` 默认严格周期，最后一位恒为 0；`drift=True` 保留旧行为供 A/B；
+- 先做 `phase = torch.remainder(ticks, period)` 再算 sin/cos，避免 float32 大参数精度损失；
+- 旧 ckpt（`ckpt_clock_agency.pt`，无 `clock_drift` 字段）经 `config_from_checkpoint()` 自动补 `True`，`check_clock_perm.py` / `check_counterfactual.py` / `audit_emotion_time.py` 已改用该函数，旧结果可精确复现（true 2.2939 / zeroed 3.1378 / phase-perm 3.4646 / +1 3.9271 / +2 3.5300 / oracle 2.2616）。
+
+**v2 训练**（`--clock_drift` 不传即默认 False；其余同 3.1，seed=0，1500 步，耗时 237 s）：
+
+| 指标 | v1（旧，含漂移） | v2（修复后） |
+|---|---|---|
+| val CE | 2.2939 | 2.2926 |
+| 时钟置零 CE | 3.1378 | 2.9794 |
+| offset 1000 | 2.3126 | 2.2926 |
+| offset 5000 | 2.7390 | 2.2926 |
+| offset 10000 | 3.3041 | 2.2926 |
+| offset 20000 | 3.6250 | 2.2926 |
+| offset 50000（回归测试） | — | 2.2926 |
+
+- v2 自反馈流：policy 流 token 熵 3.310、phase-MI 0.617、策略动作熵 0.0252、mean_intrinsic_reward −0.0394；random 流 phase-MI 0.152、zero 流 0.301。
+- **回归测试** `bench/test_clock_regression.py`（无需 pytest）：`test_periodicity`（周期不变性 + 大偏移）、`test_zero_offset_identity`、`test_offset_stability`（v2 ckpt 上 offset 1000–50000 的 CE 与 offset 0 差 < 1e-4），全部通过。
+- **结论**：失效点是无界漂移特征；去掉后，同相位绝对偏移 0–50000 的 CE 与 offset 0 完全一致。v2 模型**只证明相位周期不变性**，不提供绝对时间/时间间隔能力（绝对时间需另加单调时钟或时间戳编码，见 `docs/emotion_time_audit.md` 3.1）。
+
 ## 4. 科学边界
 
 - 这里训练出的是**行为动力学层面的“意识流式”结构**：时钟条件依赖、持续内部状态、自生成 token、内在驱动策略，且全部固化在权重里（推理无需外部输入或奖励）。
@@ -103,6 +128,9 @@ python bench\train_agency.py --steps 1500 --batch 32 --seq 32 --lambda_act 0.5 -
 python bench\train_agency.py --steps 1500 --batch 32 --seq 32 --lambda_act 0.5 --lambda_ent 0.001 --no_reinforce --out results\agency_ablate_no_reinforce.json
 # 反事实检查（需主实验 ckpt）
 python bench\check_counterfactual.py
+# 时钟漂移修复后（v2）训练 + 回归测试
+python bench\train_agency.py --steps 1500 --batch 32 --seq 32 --lambda_act 0.5 --lambda_ent 0.001 --save_ckpt results\ckpt_clock_agency_v2.pt --out results\agency_clock_agency_v2.json
+python bench\test_clock_regression.py
 ```
 
 ## 6. 已知限制与下一步

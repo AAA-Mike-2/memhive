@@ -57,17 +57,41 @@ class AgencyConfig:
     seq_len: int = 64
     use_clock: bool = True
     use_agency: bool = True
+    clock_drift: bool = False  # False = strictly periodic features (default, extrapolation-safe)
 
 
-def clock_features(ticks: torch.Tensor, period: int, harmonics: int) -> torch.Tensor:
-    """ticks: [B, T] float -> [B, T, 2*harmonics+1] sinusoidal clock features."""
+def clock_features(ticks: torch.Tensor, period: int, harmonics: int, drift: bool = False) -> torch.Tensor:
+    """ticks: [B, T] float -> [B, T, 2*harmonics+1] sinusoidal clock features.
+
+    The features are *strictly periodic* in ``ticks`` (period ``period``) so that
+    an absolute tick offset cannot move the input out of the training support.
+    The former ``ticks/1000`` drift term was unbounded: trained on ticks <= 35 it
+    extrapolated badly (CE 2.29 at offset 0 -> 3.30 at offset 10000, worse than
+    zeroing the clock).  ``drift=True`` restores the old behaviour for A/B runs.
+    """
     feats = []
+    # reduce the phase first: sin/cos of a huge float32 argument lose precision
+    # (sin(2*pi*10000/4) would otherwise drift from sin(0) by ~1e-3)
+    phase = torch.remainder(ticks, float(period))
     for h in range(1, harmonics + 1):
         w = 2.0 * math.pi * h / period
-        feats.append(torch.sin(ticks * w))
-        feats.append(torch.cos(ticks * w))
-    feats.append(ticks / 1000.0)
+        feats.append(torch.sin(phase * w))
+        feats.append(torch.cos(phase * w))
+    feats.append(ticks / 1000.0 if drift else torch.zeros_like(ticks))
     return torch.stack(feats, dim=-1)
+
+
+def config_from_checkpoint(ckpt: dict) -> AgencyConfig:
+    """Build an AgencyConfig from a checkpoint, filling keys that older
+    checkpoints (pre-``clock_drift``) do not contain.
+
+    Legacy checkpoints were trained WITH the unbounded ``ticks/1000`` drift
+    feature, so the missing flag must default to ``True`` to reproduce their
+    behaviour.  New checkpoints always store the field explicitly.
+    """
+    raw = dict(ckpt.get("cfg", {}))
+    raw.setdefault("clock_drift", True)
+    return AgencyConfig(**raw)
 
 
 class GRUCell(nn.Module):
@@ -121,7 +145,8 @@ class ClockStreamModel(nn.Module):
         """tick: [B] float -> [B, d].  Zero when clock is ablated."""
         if not self.cfg.use_clock:
             return torch.zeros(tick.shape[0], self.cfg.d_model, device=tick.device, dtype=torch.float32)
-        f = clock_features(tick[:, None], self.cfg.clock_period, self.cfg.clock_harmonics)[:, 0]
+        f = clock_features(tick[:, None], self.cfg.clock_period, self.cfg.clock_harmonics,
+                           drift=getattr(self.cfg, "clock_drift", False))[:, 0]
         return self.clock_enc(f)
 
     def step(self, x_ids: torch.Tensor, tick: torch.Tensor, states: List[torch.Tensor],

@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from memhive.agency import AgencyConfig, ClockStreamModel, ClockedHMM
+from memhive.agency import AgencyConfig, ClockStreamModel, ClockedHMM, config_from_checkpoint
 
 
 def ce(model, x, y, ticks):
@@ -24,7 +24,7 @@ def ce(model, x, y, ticks):
 
 def main(ckpt: str = "results/ckpt_clock_agency.pt", n_val: int = 512, T: int = 32, seed: int = 2000):
     ck = torch.load(ckpt, weights_only=False)
-    cfg = AgencyConfig(**ck["cfg"])
+    cfg = config_from_checkpoint(ck)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = ClockStreamModel(cfg).to(device)
     model.load_state_dict(ck["state_dict"])

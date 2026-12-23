@@ -72,7 +72,8 @@
 - `memhive/clockdiag.py` + `bench/calibrate_clock.py` + `docs/clock_conditioning.md`：时钟条件依赖度 C 的校准套件（三档已知信息量 HMM + 精确真值 MI + 置换/边缘基线）
 - `bench/check_counterfactual.py`：动作反事实检查
 - `memhive/emotion.py` + `bench/emotion_test.py` + `bench/emotion_compare.py`：权重级情绪条件化原型（机制验证，尚未接入训练）
-- `bench/audit_emotion_time.py` + `docs/emotion_time_audit.md`：情绪与时间（时钟）模块诊断：数值/因果证据、API 故障、绝对时间外推失效点与接入缺口
+- `bench/audit_emotion_time.py` + `docs/emotion_time_audit.md`：情绪与时间（时钟）模块诊断：数值/因果证据、API 故障、绝对时间外推失效点与接入缺口（v2 修复已回填）
+- `bench/test_clock_regression.py` + `results/agency_clock_agency_v2.json`：时钟漂移修复（`clock_drift=False` 默认周期安全、`config_from_checkpoint()` 兼容旧 ckpt）；v2 val CE 2.2926，offset 0–50000 不变
 - `results/`：原始结果 JSON 与日志
 
 ## 5. 运行

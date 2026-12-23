@@ -48,12 +48,18 @@ def evaluate(model: ClockStreamModel, hmm: ClockedHMM, x_val, y_val, t0_val, dev
         # clock ablation at test time: same weights, clock input zeroed
         out0 = model.forward_sequence(x_val.to(device), torch.zeros_like(ticks), sample_action=False)
         ce_noclock = F.cross_entropy(out0["logits"].reshape(-1, model.cfg.vocab), y_val.to(device).reshape(-1)).item()
+        # absolute-tick extrapolation probe: same phase, unseen absolute offsets
+        offsets = {}
+        for off in (1000, 5000, 8000, 10000, 20000):
+            o = model.forward_sequence(x_val.to(device), ticks + off, sample_action=False)
+            offsets[str(off)] = F.cross_entropy(o["logits"].reshape(-1, model.cfg.vocab), y_val.to(device).reshape(-1)).item()
         drive_mse = F.mse_loss(out["preds"], out["h"].detach()).item()
         acc = (out["logits"].argmax(-1) == y_val.to(device)).float().mean().item()
         act_ent = float(torch.distributions.Categorical(logits=model.action_head(out["h"][:, 0])).entropy().mean())
     res = {"val_ce": ce, "val_ppl": float(torch.exp(torch.tensor(ce))), "val_acc": acc,
            "val_ce_clock_zeroed": ce_noclock,
            "val_ppl_clock_zeroed": float(torch.exp(torch.tensor(ce_noclock))),
+           "val_ce_offset_sweep": offsets,
            "drive_mse": drive_mse, "action_entropy_bits": act_ent}
     for mode in ("policy", "greedy", "random", "zero"):
         s = model.run_stream(seed_token, n_stream_ticks, 0, device=device, action_mode=mode, greedy=False)
@@ -87,6 +93,7 @@ def main():
     ap.add_argument("--no_clock", action="store_true")
     ap.add_argument("--no_agency", action="store_true")
     ap.add_argument("--no_reinforce", action="store_true")
+    ap.add_argument("--clock_drift", action="store_true", help="use the legacy unbounded ticks/1000 drift feature")
     ap.add_argument("--lambda_drive", type=float, default=1.0)
     ap.add_argument("--lambda_act", type=float, default=0.02)
     ap.add_argument("--lambda_ent", type=float, default=0.01)
@@ -103,7 +110,8 @@ def main():
 
     cfg = AgencyConfig(vocab=args.vocab, d_model=args.d_model, n_layers=args.layers,
                        n_actions=args.n_actions, clock_period=args.period, seq_len=args.seq,
-                       use_clock=not args.no_clock, use_agency=not args.no_agency)
+                       use_clock=not args.no_clock, use_agency=not args.no_agency,
+                       clock_drift=args.clock_drift)
     model = ClockStreamModel(cfg).to(device)
     trainer = HostMasterTrainer(model, lr=args.lr)
     n_params = sum(p.numel() for p in model.parameters())

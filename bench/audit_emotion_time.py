@@ -106,7 +106,7 @@ def audit_emotion():
 
 
 def audit_time(ckpt="results/ckpt_clock_agency.pt"):
-    from memhive.agency import AgencyConfig, ClockStreamModel, ClockedHMM, clock_features
+    from memhive.agency import AgencyConfig, ClockStreamModel, ClockedHMM, clock_features, config_from_checkpoint
     out = {}
     t = torch.arange(8, dtype=torch.float32)
     f = clock_features(t[:, None], 4, 4)[:, 0, :]
@@ -118,7 +118,7 @@ def audit_time(ckpt="results/ckpt_clock_agency.pt"):
         out["checkpoint"] = "missing"
         return out
     ck = torch.load(ckpt, weights_only=False)
-    m = ClockStreamModel(AgencyConfig(**ck["cfg"]))
+    m = ClockStreamModel(config_from_checkpoint(ck))
     m.load_state_dict(ck["state_dict"])
     m.eval()
     out["params"] = sum(p.numel() for p in m.parameters())
