@@ -128,7 +128,11 @@ def main():
 
         for (n0, e0), (n1, e1) in zip(marks[:-1], marks[1:]):
             dt = e0.elapsed_time(e1)
-            acc[n1] = acc.get(n1, 0.0) + dt
+            # label the interval by the mark it starts from: everything between
+            # mark(n0) and mark(n1) is the work performed right after mark(n0)
+            # (e.g. mark("bwd_layer") -> launch kernels -> mark("bwd_grad_d2h")
+            # is backward compute, not the gradient copy).
+            acc[n0] = acc.get(n0, 0.0) + dt
 
     n = args.steps
     print(f"model d={cfg.d_model} layers={cfg.n_layers} seq={cfg.seq_len} batch={args.batch} steps={n} "
