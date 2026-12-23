@@ -1,0 +1,89 @@
+{
+  "config": {
+    "d": 256,
+    "layers": 16,
+    "steps": 100,
+    "seeds": 4,
+    "batch": 16,
+    "seq": 64,
+    "manual_bwd": true
+  },
+  "bit_exact": {
+    "tensors": 19,
+    "max_abs_diff": 0.0
+  },
+  "rows": [
+    {
+      "seed": 0,
+      "eager": {
+        "ms_per_step": 113.88598500001535,
+        "val": 2.8199777603149414,
+        "peak_mb": 71.287296
+      },
+      "graph": {
+        "ms_per_step": 67.42302900005598,
+        "val": 2.8199777603149414,
+        "peak_mb": 73.6
+      },
+      "speedup": 1.6891259068162126,
+      "delta_val": 0.0
+    },
+    {
+      "seed": 1,
+      "eager": {
+        "ms_per_step": 111.19698100003006,
+        "val": 2.8099271059036255,
+        "peak_mb": 88.326656
+      },
+      "graph": {
+        "ms_per_step": 66.08583699999144,
+        "val": 2.8099271059036255,
+        "peak_mb": 82.11968
+      },
+      "speedup": 1.6826144004205388,
+      "delta_val": 0.0
+    },
+    {
+      "seed": 2,
+      "eager": {
+        "ms_per_step": 109.23900699999649,
+        "val": 2.9194883704185486,
+        "peak_mb": 88.326656
+      },
+      "graph": {
+        "ms_per_step": 68.45838199995342,
+        "val": 2.9194883704185486,
+        "peak_mb": 90.63936
+      },
+      "speedup": 1.5956995156571305,
+      "delta_val": 0.0
+    },
+    {
+      "seed": 3,
+      "eager": {
+        "ms_per_step": 111.73048100004962,
+        "val": 2.834881842136383,
+        "peak_mb": 105.366016
+      },
+      "graph": {
+        "ms_per_step": 67.01113000002806,
+        "val": 2.834881842136383,
+        "peak_mb": 99.15904
+      },
+      "speedup": 1.6673421415219059,
+      "delta_val": 0.0
+    }
+  ],
+  "summary": {
+    "layers": 16,
+    "eager_ms_median": 111.46373100003984,
+    "graph_ms_median": 67.21707950004202,
+    "speedup_median": 1.6749782709712222,
+    "speedup_min": 1.5956995156571305,
+    "speedup_max": 1.6891259068162126,
+    "delta_val_mean": 0.0,
+    "delta_val_max_abs": 0.0,
+    "peak_eager_mb": 88.326656,
+    "peak_graph_mb": 86.37952
+  }
+}

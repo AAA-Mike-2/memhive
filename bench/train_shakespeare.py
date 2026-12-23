@@ -83,6 +83,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--manual_bwd", action="store_true", help="use hand-written stateless layer backward")
     ap.add_argument("--async_grad", action="store_true", help="pinned async gradient D2H staging")
+    ap.add_argument("--cuda_graph", action="store_true", help="CUDA Graph replay of the manual layer template")
     args = ap.parse_args()
 
     cfg = ModelConfig(vocab=args.vocab, d_model=args.d, n_layers=args.layers,
@@ -103,7 +104,7 @@ def main():
 
     rss0 = rss_mb()
     tr = MemHiveTrainer(cfg, lr=args.lr, prefetch=args.prefetch, seed=args.seed, ema_decay=args.ema,
-                        manual_bwd=args.manual_bwd, async_grad=args.async_grad)
+                        manual_bwd=args.manual_bwd, async_grad=args.async_grad, cuda_graph=args.cuda_graph)
     tr.emb.copy_(base.tok_emb.weight); tr.head.copy_(base.head.weight); tr.normf.copy_(base.norm_f.weight)
     for l, layer in enumerate(base.layers):
         tr.flat_params[l].copy_(flatten_layer(layer))

@@ -165,6 +165,24 @@ esults/async_grad.json）：
 - 结论：异步梯度暂存位级无损、收益 0.5–4.6%，与修正后的时间线一致——梯度拷贝只占 8–9%，不是瓶颈。峰值显存不变（54.2 / 56.3 MB）。
 - 下一步优先级：① GPU 反向计算本身（手工反向已较 autograd 快 1.172x，占比仍 42–46%）——单层手动反向里逐算子分解（attention 用 SDPA？RMSNorm 融合？SwiGLU 融合？）；② 16 层 bwd_w_h2d 8.80 ms 的权重双缓冲；③ 主机 AdamW 3–11 ms（numpy/BLAS 多线程或与 GPU 计算重叠）。Triton 融合（d5875:0）暂缓（本机无 triton 发行版）。
 
+## 6.5 CUDA Graph 重放单层手工模板：位级无损，端到端 1.44–1.69x
+
+按 GPU 算子优化专家建议（d6223:0），先证明 bwd_layer 是 launch 受限还是算力受限，再决定是否 capture。
+
+- **逐算子 CUDA event 拆账**（`bench/layer_bwd_ops.py`，单层 d256、batch16、seq64、manual 反向、200 次中位）：eager wall 1.439 ms（无 mark 基线），其中 rope_bwd 0.359（19.1%）、norm1_bwd 0.279（14.8%）、norm2_bwd 0.225（12.0%）、mlp_swiglu_bwd 0.172（9.2%）、attn_dq_dk 0.154（8.2%）、attn_dp_dv 0.124、mlp_dw_gate_up 0.102、attn_dw_qkv 0.097、attn_dh 0.091、mlp_dw_down 0.082、attn_softmax_bwd 0.081、mlp_dh2 0.078、attn_dw_o 0.070、mlp_dg 0.055、attn_da 0.041。**带 event mark 的 eager 是 1.880 ms、device 1.840 ms、launch gap 0.040 ms**；即 Python/dispatcher 的纯启动间隙很小，但每个小算子之间的 event/同步把 GPU 拖慢了约 0.44 ms（约 23%）——这是小张量下 launch/调度开销的直接证据（不是 GPU 算力）。
+- **CUDA Graph 单层 backward**：`bench/layer_bwd_ops.py` 把整个手动反向 capture 成一张 graph，eager 1.439 ms → replay 0.441 ms（3.26x）；`bench/graph_layer.py` 把 `forward_ctx + backward` 一起 capture：eager 2.352 ms → replay 0.664 ms（3.54x），改变静态输入后 replay 与 eager 逐位相同（dx、全部参数梯度 rel 0.00e+00）。
+- **接入训练器**：`engine.py` 新增 `_LayerGraph`（静态缓冲 x/dx2/wflat/wpin，`run(h_in_cpu, dh, w_host)` 先拷贝新输入再 `graph.replay()`，返回 `(dx, flat_grads)`；捕获前在旁路流 warmup）；`MemHiveTrainer(..., cuda_graph=True)`，首次 `train_step` 按 `idx.shape[1]` 建图，每层调用一次 `_graph.run`；`train_shakespeare.py --cuda_graph`。图路径与 prefetch 互斥（权重经 pinned 缓冲同步拷贝），与 `async_grad` 兼容。
+- **配对 A/B**（`bench/graph_ab.py`，d256、batch16、seq64、manual 反向、100 步、5 步 warmup、ABBA 交替、`results/graph_ab_L4.json` / `graph_ab_L16.json`）：
+
+| 配置 | eager ms/step（中位） | graph ms/step（中位） | 中位加速 | 逐 seed 范围 | val 差 | 10 步后主权重 max\|diff\| |
+|---|---|---|---|---|---|---|
+| 4 层，6 seeds | 33.23 | 21.22 | **1.572x** | 1.440–1.596x | 0 | 0（7 张量） |
+| 16 层，4 seeds | 111.46 | 67.22 | **1.675x** | 1.596–1.689x | 0 | 0（19 张量） |
+
+- 峰值显存还略降（4 层 96.8 → 94.9 MB；16 层 88.3 → 86.4 MB），因为 graph 捕获后不再持有临时分配。
+- 结论：**CUDA Graph 是本项目迄今最大的端到端加速**（手工反向 1.17x → 再叠 graph 到 1.57–1.67x），位级无损、无质量代价。下一步：把 graph 扩展到更多层（多 layer 一张图？目前每层一张图、每层一次 replay + 拷贝）与 head/embedding 的 autograd 段，以及把 graph 与 `async_grad`/权重预取一起测。
+- 复现：`python bench/layer_bwd_ops.py --iters 200`、`python bench/graph_layer.py --iters 200`、`python bench/graph_ab.py --seeds 6 --steps 100 --layers 4`、`python bench/train_shakespeare.py --manual_bwd --cuda_graph --steps 100`。
+
 ## 7. 参考
 
 - MegaTrain, arXiv:2604.05091（主机内存存状态、逐层流式、双缓冲、无状态层模板）

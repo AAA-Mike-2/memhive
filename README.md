@@ -120,6 +120,12 @@ python bench\ema_paired.py --steps 1600 --seeds 0 1 2 --decays 0.99 0.999 --warm
 - engine.py _GradStager（sync_grad=True，4 槽 pinned 环形缓冲）：位级无损，5 seed ABBA 配对 4 层 1.005x–1.046x、16 层 1.015x–1.038x，val 完全相同，峰值显存不变。收益小符合修正后的瓶颈结构。
 - 下一步优先级：① GPU 反向计算本身（手工反向已 1.172x，仍占 42–46%）——分解单层手动反向逐算子（attention SDPA、RMSNorm/SwiGLU 融合）；② 16 层 bwd_w_h2d 8.80 ms 的权重双缓冲；③ 主机 AdamW 3–11 ms 用 numpy/BLAS 或与 GPU 计算重叠。Triton 融合（d5875:0）暂缓（本机无 triton 发行版）。
 
+### 2.3 CUDA Graph 重放单层手工模板：位级无损，端到端 1.57–1.67x（迄今最大加速）
+- 逐算子 CUDA event 拆账（`bench/layer_bwd_ops.py`）：单层 eager 1.439 ms，最大项 rope_bwd 0.359、norm1 0.279、norm2 0.225、mlp_swiglu 0.172；带 mark 时 launch gap 仅 0.040 ms，但小算子调度拖慢约 23% → 证明是 launch/调度受限而非算力受限。
+- 单层 backward graph：eager 1.439 → replay 0.441 ms（3.26x）；`forward_ctx+backward` 一张图：2.352 → 0.664 ms（3.54x），改静态输入后 replay 与 eager 逐位相同。
+- `engine.py` 新增 `_LayerGraph` + `MemHiveTrainer(cuda_graph=True)`，`train_shakespeare.py --cuda_graph`；每层一次 replay + 拷贝，静态输入 x/dx2/wflat，捕获前旁路流 warmup。
+- 配对 A/B（`bench/graph_ab.py`，100 步，ABBA）：4 层 eager 33.23 → graph 21.22 ms（**1.572x**，6 seeds 范围 1.440–1.596）；16 层 111.46 → 67.22 ms（**1.675x**，4 seeds 1.596–1.689）；10 步后主权重 max|diff|=0（7/19 张量），val 完全相同，峰值显存还略降（96.8→94.9 / 88.3→86.4 MB）。
+
 
 ## 7. 参考
 
