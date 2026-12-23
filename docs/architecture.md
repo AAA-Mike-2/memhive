@@ -121,42 +121,49 @@ SwiGLU MLP 的前向中间量显式返回，反向全部用普通张量算子写
 - 缩放：16 层 d=256 时 auto 117.55 → manual 109.38 ms（1.07x）；d=512/4 层 auto 64.93 → manual 57.58 ms（1.13x，峰值 73.7 → 96.1 MB）。当前瓶颈已回到 GPU 计算本身（16 层时 bwd_layer_autograd 65 ms 占 107 ms 中的大头），D2H/H2D 合计 ~15 ms 是下一块可压缩空间。
 - `bench/breakdown.py` 给出逐阶段耗时；`bench/test_manual_bwd.py` 做单层 parity + 交替计时；`bench/train_shakespeare.py --manual_bwd` 跑完整训练；`bench/paired_ab.py --seeds 30 --steps 400` 做多 seed 配对非劣检验。
 
-## 6.3 CUDA event 时间线：瓶颈在同步 D2H，不在 GPU 计算
+## 6.3 CUDA event 时间线：瓶颈是 GPU 反向计算，不是传输
 
-`bench/timeline.py` 只在阶段边界记录 CUDA event（不在阶段中间 `perf_counter` 同步），
-按相邻 event 的 elapsed_time 归因设备时间；`host_exposed = wall − device_total`
-是主机侧暴露开销。d=256、4 层、bf16、manual 反向、20 步中位：
+ench/timeline.py 只在阶段边界记录 CUDA event（不在阶段中间 perf_counter 同步）。
+**归因修正**：最初按区间右端命名，把 mark(bwd_layer) 之后到 mark(bwd_grad_d2h) 之间的
+设备时间（即反向 kernel）错记成 wd_grad_d2h；正确归因是区间归属于区间左端的 mark
+（该 mark 之后发起的 kernel 才落在区间里）。修正后 d=256、bf16、manual 反向、20 步中位：
 
-| 阶段 | ms/step | 占比 |
-|---|---|---|
-| bwd_grad_d2h（梯度回主机，逐层阻塞 `.cpu()`） | 12.43 | 45.7% |
-| fwd_act_d2h（层激活回主机） | 4.68 | 17.2% |
-| bwd_w_h2d（权重回 GPU） | 3.10 | 11.4% |
-| 其余（bwd_layer 2.15、fwd_layer 1.71、fwd_w_h2d 0.87、opt 0.55、head/emb 等） | 8.72 | 32% |
-| wall/step | 27.19 | — |
-
-- 16 层 manual：wall 168.68 ms，其中 bwd_grad_d2h 84.10（49.9%）、fwd_act_d2h 28.82（17.1%）、bwd_w_h2d 13.05、bwd_layer 11.64、fwd_layer 9.54；**主机暴露仅 0.26 ms**。→ 瓶颈是逐层同步的 D2H/H2D 往返，不是 GPU 算力，也不是主机算力。
-- 与系统性能专家评审一致：exposed 传输（主机等待的同步拷贝）占 step 的 60% 以上，远高于 15% 门槛，应优先做传输重叠而不是继续压 GPU kernel；Triton 融合方向（d5875:0）因本机 Windows 无 triton 发行版（`pip index versions triton` 无匹配）且瓶颈不在计算，暂缓。
-
-## 6.4 异步 pinned 梯度暂存（`async_grad=True`）
-
-`engine.py` 新增 `_GradStager`：每层反向结束把拼接后的梯度 `copy_(non_blocking=True)`
-到 pinned 环形缓冲（4 槽）并记录 event；只有槽位复用或步末 `flush()` 才
-`synchronize` 并累加到主机 fp32 梯度。拷贝与下一层计算重叠，主机不再每层阻塞。
-
-- **位级等价**：10 步后 9 个主权重/优化器状态张量 max |diff| = 0（`bench/async_grad.py` 内建检查）。
-- **配对加速**（d=256、100 步、manual 反向、5 seeds、ABBA 交替、`results/async_grad.json`）：
-
-| 配置 | sync ms/step（中位） | async ms/step（中位） | 中位加速 | val 差（async−sync） |
+| 阶段（mark 之后发起的 kernel） | 4 层 ms/step | 4 层占比 | 16 层 ms/step | 16 层占比 |
 |---|---|---|---|---|
-| 4 层，prefetch 关 | 28.48 | 28.25 | 1.005x | 0（逐 seed 完全相同） |
+| bwd_layer（手工反向计算） | 14.02 | 41.9% | 50.99 | 46.3% |
+| fwd_layer | 4.77 | 14.3% | 21.31 | 19.4% |
+| bwd_w_h2d（权重回 GPU） | 3.23 | 9.7% | 8.80 | 8.0% |
+| opt（主机 AdamW） | 3.01 | 9.0% | 10.98 | 10.0% |
+| bwd_grad_d2h（梯度回主机） | 2.90 | 8.7% | 8.61 | 7.8% |
+| fwd_w_h2d | 2.43 | 7.3% | 7.99 | 7.3% |
+| fwd_act_d2h | 0.93 | 2.8% | 2.80 | 2.5% |
+| bwd_head 1.61 / bwd_emb 0.71 / fwd_head 0.49 / fwd_emb 0.45 | 3.26 | 9.8% | 3.25 | 3.0% |
+| wall/step | 33.43 | — | 110.13 | — |
+
+- 4 层 auto 反向：bwd_layer 18.59（55.8%）、fwd_layer 4.39、opt 2.90、bwd_grad_d2h 2.36、bwd_w_h2d 2.08、fwd_w_h2d 1.64、bwd_head 1.47、fwd_act_d2h 0.64。
+- 修正后的结论：**GPU 计算（bwd_layer+fwd_layer）占 56%（4 层）到 66%（16 层）**，传输合计（bwd_w_h2d+fwd_w_h2d+bwd_grad_d2h+fwd_act_d2h）4 层 9.49 ms（28.4%）、16 层 28.2 ms（25.6%）。传输是第二大项、不是最大项；bwd_w_h2d 在 16 层时 8.80 ms 最大，是双缓冲/预取的合理目标，但收益上限 ~8%，远低于先前误记的 45.7%。
+- host_exposed = wall − device_total 为负（−1.1 ~ −4.6 ms）是口径差：wall 取中位数、device 取均值，不是真实负开销。
+- 微基准（ench/grad_d2h_micro.py，单层 d256 梯度 1.573 MB / 9 张量，200 次中位，两种运行）：	orch.cat 本身 GPU event 仅 0.057 ms；cat+阻塞 .cpu().float() 的 GPU event 0.35–0.37 ms、wall 0.63–1.16 ms；**cat + non_blocking 写 pinned + event 等待 0.29–0.63 ms，位级等价**；独立 copy stream 与 0.54 ms matmul 重叠没有收益（0.62–0.73 ms）。→ 梯度拷贝不是主瓶颈，	orch.cat 开销可忽略；之前 _GradStager 收益小与此一致。
+
+## 6.4 异步 pinned 梯度暂存（sync_grad=True）
+
+engine.py 新增 _GradStager：每层反向结束把拼接后的梯度 copy_(non_blocking=True)
+到 pinned 环形缓冲（4 槽）并记录 event；只有槽位复用或步末 lush() 才
+synchronize 并累加到主机 fp32 梯度。
+
+- **位级等价**：10 步后 9 个主权重/优化器状态张量 max |diff| = 0（ench/async_grad.py 内建检查）。
+- **配对加速**（d=256、100 步、manual 反向、5 seeds、ABBA 交替、
+esults/async_grad.json）：
+
+| 配置 | sync ms/step（中位） | async ms/step（中位） | 中位加速 | val 差 |
+|---|---|---|---|---|
+| 4 层，prefetch 关 | 28.48 | 28.25 | 1.005x | 0 |
 | 4 层，prefetch 开 | 37.43 | 35.64 | 1.046x | 0 |
 | 16 层，prefetch 关 | 104.76 | 108.82 | 1.015x | 0 |
 | 16 层，prefetch 开 | 141.98 | 136.56 | 1.038x | 0 |
 
-（16 层 prefetch 关的 async 中位大于 sync，因 seed2 单个离群 108.82 vs 103.18；逐 seed 4/5 更快，中位加速按配对比值计 1.015x。）
-- 结论：异步梯度暂存**位级无损**，但端到端收益仅 0.5–4.6%，因为 CUDA event 时间线显示 bwd_grad_d2h 的 12.43 ms 里包含 `torch.cat` 的 GPU 侧整理与拷贝排队，且同步 `.cpu()` 之后主机立即发下一层计算，GPU 实际很少空转（host_exposed 0.26 ms）。峰值显存不变（54.2 MB / 56.3 MB）。
-- 下一步应针对真正的 exposed 段：层激活/权重的 H2D/D2H 双缓冲（`d5234:1`）与每层权重/激活传输的 CUDA event 流水，而不是梯度暂存或 kernel 融合。
+- 结论：异步梯度暂存位级无损、收益 0.5–4.6%，与修正后的时间线一致——梯度拷贝只占 8–9%，不是瓶颈。峰值显存不变（54.2 / 56.3 MB）。
+- 下一步优先级：① GPU 反向计算本身（手工反向已较 autograd 快 1.172x，占比仍 42–46%）——单层手动反向里逐算子分解（attention 用 SDPA？RMSNorm 融合？SwiGLU 融合？）；② 16 层 bwd_w_h2d 8.80 ms 的权重双缓冲；③ 主机 AdamW 3–11 ms（numpy/BLAS 多线程或与 GPU 计算重叠）。Triton 融合（d5875:0）暂缓（本机无 triton 发行版）。
 
 ## 7. 参考
 
