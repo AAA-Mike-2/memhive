@@ -1,0 +1,169 @@
+{
+  "args": {
+    "steps": 1000,
+    "batch": 32,
+    "seq": 32,
+    "lr": 0.003,
+    "d_model": 96,
+    "layers": 1,
+    "n_actions": 4,
+    "period": 4,
+    "n_states": 8,
+    "vocab": 32,
+    "n_train": 4096,
+    "n_val": 512,
+    "seed": 2,
+    "device": "cuda",
+    "no_clock": false,
+    "no_agency": false,
+    "no_reinforce": false,
+    "lambda_drive": 1.0,
+    "lambda_act": 0.5,
+    "lambda_ent": 0.001,
+    "grad_clip": 1.0,
+    "out": "results\\agency_seed2.json",
+    "save_ckpt": null
+  },
+  "n_params": 91300,
+  "host_master_bytes": 1460800,
+  "train_seconds": 247.92641496658325,
+  "hmm_entropy_rate_bits": 2.2330959204673766,
+  "uniform_bits": 5.0,
+  "history": [
+    {
+      "step": 1,
+      "ce": 3.4770240783691406,
+      "drive_mse": 0.05391807109117508,
+      "pg": -0.012200281023979187,
+      "total": 3.523472309112549,
+      "action_entropy_bits": 1.3697681427001953
+    },
+    {
+      "step": 100,
+      "ce": 2.923818588256836,
+      "drive_mse": 0.057389866560697556,
+      "pg": -0.004811946302652359,
+      "total": 2.978325843811035,
+      "action_entropy_bits": 0.47680675983428955
+    },
+    {
+      "step": 200,
+      "ce": 2.3201513290405273,
+      "drive_mse": 0.0536506325006485,
+      "pg": -0.009774531237781048,
+      "total": 2.368798017501831,
+      "action_entropy_bits": 0.11664679646492004
+    },
+    {
+      "step": 300,
+      "ce": 2.273041248321533,
+      "drive_mse": 0.03988213464617729,
+      "pg": -0.006240790709853172,
+      "total": 2.3097376823425293,
+      "action_entropy_bits": 0.0654408410191536
+    },
+    {
+      "step": 400,
+      "ce": 2.315345287322998,
+      "drive_mse": 0.03757579252123833,
+      "pg": -0.0037806604523211718,
+      "total": 2.3509771823883057,
+      "action_entropy_bits": 0.053314704447984695
+    },
+    {
+      "step": 500,
+      "ce": 2.267444610595703,
+      "drive_mse": 0.04040585085749626,
+      "pg": -0.005871535278856754,
+      "total": 2.3048627376556396,
+      "action_entropy_bits": 0.05184811353683472
+    },
+    {
+      "step": 600,
+      "ce": 2.2275071144104004,
+      "drive_mse": 0.036876924335956573,
+      "pg": -0.0006177456234581769,
+      "total": 2.264033555984497,
+      "action_entropy_bits": 0.04143906384706497
+    },
+    {
+      "step": 700,
+      "ce": 2.3519246578216553,
+      "drive_mse": 0.04547011852264404,
+      "pg": -0.004766970407217741,
+      "total": 2.394968032836914,
+      "action_entropy_bits": 0.04322846978902817
+    },
+    {
+      "step": 800,
+      "ce": 2.304854393005371,
+      "drive_mse": 0.04590735584497452,
+      "pg": -0.004453287925571203,
+      "total": 2.348497152328491,
+      "action_entropy_bits": 0.037901535630226135
+    },
+    {
+      "step": 900,
+      "ce": 2.364194631576538,
+      "drive_mse": 0.0448455885052681,
+      "pg": -0.0021029694471508265,
+      "total": 2.4079513549804688,
+      "action_entropy_bits": 0.03751223534345627
+    },
+    {
+      "step": 1000,
+      "ce": 2.286073923110962,
+      "drive_mse": 0.04589071869850159,
+      "pg": -0.0003547560190781951,
+      "total": 2.331752300262451,
+      "action_entropy_bits": 0.03500422090291977
+    }
+  ],
+  "eval": {
+    "val_ce": 2.2928082942962646,
+    "val_ppl": 9.902708053588867,
+    "val_acc": 0.24609375,
+    "val_ce_clock_zeroed": 3.253601551055908,
+    "val_ppl_clock_zeroed": 25.883392333984375,
+    "drive_mse": 0.04371841251850128,
+    "action_entropy_bits": 0.05545298755168915,
+    "stream_policy": {
+      "entropy_tokens": 3.3727803230285645,
+      "distinct2": 0.6925,
+      "rep4": 0.002512562814070307,
+      "phase_mi_bits": 0.658739447593689,
+      "action_entropy_bits": 0.6685644388198853,
+      "mean_intrinsic_reward": -0.04454488307237625,
+      "state_norm": 8.563983917236328
+    },
+    "stream_greedy": {
+      "entropy_tokens": 3.280738592147827,
+      "distinct2": 0.6725,
+      "rep4": 0.007537688442211032,
+      "phase_mi_bits": 0.561039388179779,
+      "action_entropy_bits": 0.6932940483093262,
+      "mean_intrinsic_reward": -0.04904496297240257,
+      "state_norm": 8.547524452209473
+    },
+    "stream_random": {
+      "entropy_tokens": 3.338942527770996,
+      "distinct2": 0.6625,
+      "rep4": 0.007537688442211032,
+      "phase_mi_bits": 0.6077151894569397,
+      "action_entropy_bits": 1.9786603450775146,
+      "mean_intrinsic_reward": -0.13941875100135803,
+      "state_norm": 8.445059776306152
+    },
+    "stream_zero": {
+      "entropy_tokens": 3.2951908111572266,
+      "distinct2": 0.59,
+      "rep4": 0.012562814070351758,
+      "phase_mi_bits": 0.7235773205757141,
+      "action_entropy_bits": 1.1958940782097471e-10,
+      "mean_intrinsic_reward": -0.06016381084918976,
+      "state_norm": 8.561270713806152
+    },
+    "hmm_oracle_nll_same_eval": 2.264340691268444
+  },
+  "peak_vram_mb": 65.473536
+}
