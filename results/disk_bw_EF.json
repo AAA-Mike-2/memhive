@@ -1,0 +1,79 @@
+{
+  "mb": 256,
+  "drives": [
+    "E",
+    "F"
+  ],
+  "single": {
+    "E": [
+      {
+        "seq_write_mb_s": 1605.7505943291246,
+        "seq_read_mb_s": 4286.866832635192,
+        "rand4k_write_iops": 28743.415890327116,
+        "rand4k_read_iops": 215471.21176468275,
+        "shard_write_mb_s": 984.2565095360799
+      },
+      {
+        "seq_write_mb_s": 1488.4889221152846,
+        "seq_read_mb_s": 3936.0556956372257,
+        "rand4k_write_iops": 24054.088813562714,
+        "rand4k_read_iops": 165372.67390714385,
+        "shard_write_mb_s": 984.4090373277072
+      }
+    ],
+    "F": [
+      {
+        "seq_write_mb_s": 1494.2212743770842,
+        "seq_read_mb_s": 3231.8258609323034,
+        "rand4k_write_iops": 24398.626862074303,
+        "rand4k_read_iops": 166340.42928878329,
+        "shard_write_mb_s": 1050.6965173815502
+      },
+      {
+        "seq_write_mb_s": 1489.9807525082801,
+        "seq_read_mb_s": 4128.37894850479,
+        "rand4k_write_iops": 31617.795199346863,
+        "rand4k_read_iops": 202601.7708120022,
+        "shard_write_mb_s": 1148.7887906987116
+      }
+    ]
+  },
+  "parallel": [
+    {
+      "E": {
+        "seq_write_mb_s": 1375.067343389049,
+        "seq_read_mb_s": 3075.59130280404,
+        "rand4k_write_iops": 22949.35006693744,
+        "rand4k_read_iops": 138801.3473547666,
+        "shard_write_mb_s": 903.015436624749
+      },
+      "F": {
+        "seq_write_mb_s": 1380.1952760627653,
+        "seq_read_mb_s": 3148.1493695641584,
+        "rand4k_write_iops": 22878.949355681892,
+        "rand4k_read_iops": 141179.55238156687,
+        "shard_write_mb_s": 913.4147081113805
+      },
+      "_wall_s": 0.8188928999952623,
+      "_agg_write_mb_s": 625.234386576025
+    },
+    {
+      "E": {
+        "seq_write_mb_s": 1324.070357785029,
+        "seq_read_mb_s": 3060.9562514529794,
+        "rand4k_write_iops": 24939.948670952137,
+        "rand4k_read_iops": 134957.92448392187,
+        "shard_write_mb_s": 945.0808358004268
+      },
+      "F": {
+        "seq_write_mb_s": 1234.3238460779628,
+        "seq_read_mb_s": 3036.31509717155,
+        "rand4k_write_iops": 27940.277656051097,
+        "rand4k_read_iops": 142140.78742216164,
+        "shard_write_mb_s": 944.9597838417943
+      },
+      "_wall_s": 0.7967704999973648,
+      "_agg_write_mb_s": 642.5940719463049
+    }
+  ]
+}

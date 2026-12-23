@@ -1,0 +1,94 @@
+{
+  "hw": {
+    "ram_total_gb": 31.1,
+    "ram_available_gb": 20.0,
+    "ram_safety": 0.85,
+    "vram_total_mb": 8151.0,
+    "vram_available_mb": 6500.0,
+    "disk_train_gb": 400.0,
+    "disk_data_gb": 160.0,
+    "c_disk_writes": false
+  },
+  "shape": {
+    "vocab": 4096,
+    "d_model": 384,
+    "n_layers": 8,
+    "n_heads": 6,
+    "d_ff": 1024,
+    "seq_len": 256,
+    "batch": 32,
+    "tied_embedding": false
+  },
+  "params": {
+    "emb": 1572864,
+    "head": 1572864,
+    "normf": 384,
+    "per_layer": 1770240,
+    "layers": 14161920,
+    "total": 17308032
+  },
+  "states": {
+    "master_fp32": {
+      "where": "RAM",
+      "ram_gb": 0.06447744369506836,
+      "disk_gb": 0.0
+    },
+    "grad_fp32": {
+      "where": "RAM",
+      "ram_gb": 0.06447744369506836,
+      "disk_gb": 0.0
+    },
+    "adam_m_v": {
+      "where": "RAM",
+      "ram_gb": 0.12895488739013672,
+      "disk_gb": 0.0
+    },
+    "ema_fp32": {
+      "where": "RAM",
+      "ram_gb": 0.06447744369506836,
+      "disk_gb": 0.0
+    },
+    "layer_bf16_working": {
+      "where": "VRAM",
+      "ram_gb": 0.0,
+      "disk_gb": 0.0
+    }
+  },
+  "vram_estimate_mb": 268.9,
+  "ram_estimate_gb": 1.76,
+  "disk_estimate_gb": 0.0,
+  "feasible": true,
+  "reason": "fits under placement 'all_ram_no_ema'",
+  "bottleneck": "PCIe (12.9 ms/step at 10.0 GB/s)",
+  "disk_split_gb": {
+    "optimizer_state": 0.0,
+    "rolling_checkpoints": 0.58,
+    "raw_corpus": 2.5,
+    "token_stream": 0.6,
+    "logs": 0.05,
+    "headroom": 396.27,
+    "reserve_pct": 99.1
+  },
+  "frontier": [
+    {
+      "placement": "all_ram_no_ema",
+      "max_params_b": 1.04,
+      "max_params_m": 1040.2
+    },
+    {
+      "placement": "all_ram_ema",
+      "max_params_b": 0.832,
+      "max_params_m": 832.1
+    },
+    {
+      "placement": "disk_int8_optim_no_ema",
+      "max_params_b": 1.387,
+      "max_params_m": 1386.9
+    },
+    {
+      "placement": "disk_int8_optim_ema",
+      "max_params_b": 1.04,
+      "max_params_m": 1040.2
+    }
+  ]
+}

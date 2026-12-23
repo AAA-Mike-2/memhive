@@ -287,6 +287,9 @@ class MemHiveTrainer:
         manual_bwd: bool = False,
         async_grad: bool = False,
         cuda_graph: bool = False,
+        disk_optim: Optional[list] = None,
+        disk_optim_name: str = "run",
+        disk_optim_quant: bool = False,
     ):
         torch.manual_seed(seed)
         self.cfg, self.device, self.dtype = cfg, torch.device(device), dtype
@@ -304,12 +307,20 @@ class MemHiveTrainer:
             p.requires_grad_(False)
         # master fp32 copies on host
         self.flat_params: List[torch.Tensor] = [flatten_layer(layer) for layer in self.model.layers]
+        for p in self.flat_params:
+            p.requires_grad_(False)
         self.flat_grads: List[torch.Tensor] = [torch.zeros_like(p) for p in self.flat_params]
         self.m = [torch.zeros_like(p) for p in self.flat_params]
         self.v = [torch.zeros_like(p) for p in self.flat_params]
         self.emb = self.model.tok_emb.weight.detach().clone().float()
         self.head = self.model.head.weight.detach().clone().float()
         self.normf = self.model.norm_f.weight.detach().clone().float()
+        # Master weights are plain host tensors: never part of an autograd graph.
+        # (copying from an nn.Module parameter with requires_grad=True flips
+        # requires_grad on the destination; callers do that to seed init)
+        self.emb.requires_grad_(False)
+        self.head.requires_grad_(False)
+        self.normf.requires_grad_(False)
         self.emb_grad = torch.zeros_like(self.emb)
         self.head_grad = torch.zeros_like(self.head)
         self.normf_grad = torch.zeros_like(self.normf)
@@ -327,6 +338,19 @@ class MemHiveTrainer:
         self.ema_steps = 0
         self.n_layers = cfg.n_layers
         self.opt_step = 0
+        # Optional Tier-2 storage: Adam m/v backed by numpy memmap files spread
+        # across ``disk_optim`` roots (one per physical volume).  RAM keeps
+        # only the page cache; see memhive/storage.py: DiskOptimizerState.
+        self._disk_opt = None
+        self._disk_opt_quant = None
+        if disk_optim:
+            from .storage import DiskOptimizerState, QuantizedDiskOptimizerState, make_volumes
+            if disk_optim_quant:
+                self._disk_opt_quant = QuantizedDiskOptimizerState(
+                    self, make_volumes(disk_optim), run_name=disk_optim_name)
+            else:
+                self._disk_opt = DiskOptimizerState(
+                    self, make_volumes(disk_optim), run_name=disk_optim_name)
         self._pref = _Prefetcher(cfg, dtype, device, n_slots) if prefetch else None
         self._gstage = _GradStager(cfg, dtype, device) if async_grad else None
         cos, sin = build_rope(cfg.seq_len, cfg.head_dim, torch.device("cpu"))
@@ -582,11 +606,16 @@ class MemHiveTrainer:
     def _adamw_step(self):
         self.opt_step += 1
         s = self.opt_step
+        q = getattr(self, "_disk_opt_quant", None)
+        if q is not None:
+            q.load_into_ram(self)
         for l in range(self.n_layers):
             self._adamw(self.flat_params[l], self.flat_grads[l], self.m[l], self.v[l], s, self.lr)
         self._adamw(self.emb, self.emb_grad, self.emb_m, self.emb_v, s, self.lr)
         self._adamw(self.head, self.head_grad, self.head_m, self.head_v, s, self.lr)
         self._adamw(self.normf, self.normf_grad, self.normf_m, self.normf_v, s, self.lr)
+        if q is not None:
+            q.quantize_from_ram(self)
         if self.ema is not None:
             self.ema_steps += 1
             # EMA warm-up: start with a short effective window so the shadow
@@ -607,6 +636,12 @@ class MemHiveTrainer:
                 self.ema["normf"].mul_(d).add_(self.normf, alpha=one_minus)
 
     def close(self):
+        if getattr(self, "_disk_opt", None) is not None:
+            self._disk_opt.close()
+            self._disk_opt = None
+        if getattr(self, "_disk_opt_quant", None) is not None:
+            self._disk_opt_quant.close()
+            self._disk_opt_quant = None
         if self._pref is not None:
             self._pref.close()
             self._pref = None

@@ -1,0 +1,43 @@
+{
+  "layers": 16,
+  "d": 256,
+  "shard_mb": 8,
+  "roundtrip": {
+    "max_abs_diff": 0.0,
+    "n_tensors": 76,
+    "opt_step": 5,
+    "ema_steps": 2,
+    "shards": 32,
+    "bytes": 204607488,
+    "volumes": {
+      "E": 108892160,
+      "F": 95715328
+    }
+  },
+  "checksum_detected": true,
+  "checksum_error": "checksum mismatch for E:\\memhive_bench_tmp\\store\\rt\\shard-0000.bin",
+  "single_vol": {
+    "save_med_s": 0.34184970000205794,
+    "load_med_s": 0.09513449999940349,
+    "save_mb_s": 598.5305471930157,
+    "load_mb_s": 2150.7180675914933,
+    "bytes": 204607488
+  },
+  "dual_vol": {
+    "save_med_s": 0.23304189999907976,
+    "load_med_s": 0.09911460000148509,
+    "save_mb_s": 877.9858386015903,
+    "load_mb_s": 2064.352658406877,
+    "bytes": 204607488
+  },
+  "speedup_save": 1.4669023038492557,
+  "speedup_load": 0.9598434539207951,
+  "disk_optim": {
+    "max_abs_diff_after_3_steps": 0.0,
+    "files": 14,
+    "volumes": [
+      "E:",
+      "F:"
+    ]
+  }
+}

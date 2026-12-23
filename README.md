@@ -1,15 +1,17 @@
 # MemHive — 内存中心的小显存训练架构
 
-面向 **1TB 主机内存 + 8GB 显存** 的小电脑：训练状态常驻主机内存，GPU 只做逐层流式计算。
-核心结论：**8GB 显存决定“一层能算多大”，1TB 内存决定“模型能有多大”。**
+面向 **8GB 显存 + ~32GB 主机内存 + 4×~200GB SSD** 的小电脑：训练状态常驻主机内存，GPU 只做逐层流式计算，优化器与检查点可下沉到跨卷 SSD。
+核心结论：**8GB 显存决定“一层能算多大”，32GB 内存决定“模型能有多大”，4 个卷决定“能存多少检查点/能卸载多少优化器状态”。**
+> 口径修正：用户说的「1T 内存」在本机实测是 4 个卷合计约 1TB 的磁盘存储（C/D/E/F），主机物理内存为 31.1 GB。旧的「1TB 主机内存」容量推算已按 `docs/architecture_4tier.md` 修正。
 
 ## 1. 架构
 
 | 资源 | 放什么 | 大小口径 |
 |---|---|---|
-| 主机内存（1TB） | fp32 主权重 P、梯度 G、AdamW m/v、可选 EMA 影子权重、层间激活 | `16 B/参数`（开 EMA `20 B/参数`） |
+| 主机内存（31.1GB，可用 ~20GB） | fp32 主权重 P、梯度 G、AdamW m/v（默认）、可选 EMA 影子权重、层间激活 | `16 B/参数`（开 EMA `20 B/参数`）；m/v 下沉 SSD 后 `12 B/参数` |
 | 显存（8GB） | 当前层 bf16 权重 + 当前层激活/重算中间量 + 小 pinned 缓冲 | 单层权重约 `24·d²` 字节（d_ff≈2.67d）+ `O(B·T·d)` 激活 |
 | 主机↔GPU | 每层 fp32→bf16 后 H2D，前向一次、反向一次 | 每步约 `8P` 字节 |
+| SSD（4 卷，C 为系统盘只读） | 跨卷分片检查点 shard + manifest、磁盘 memmap 的 AdamW m/v、冷数据 | 单卷 seq 写 ~1.5GB/s、读 ~4GB/s；E+F 跨卷保存 1.4–1.5x |
 
 单个训练步：
 1. 前向：逐层从主机内存取一层 bf16 权重，`no_grad` 计算，层输出 `h_l` 卸载回主机（不留 GPU autograd 图）；
@@ -17,7 +19,7 @@
 3. 优化器：AdamW 全部在主机 CPU 上更新，可选 EMA 影子权重（`d=min(decay,(1+t)/(10+t))`）。
 
 容量公式：
-- 1TB 机器约 900GB 可用 → 无 EMA 约 **56B 参数**，含 EMA 约 **45B 参数**（公式推算，原型未实测到该规模）。
+- 32GB 机器约 20GB 可用 → 无 EMA 约 **1.25B 参数**（`20GB/16B`），含 EMA 约 **1.0B 参数**（公式推算，原型未实测到该规模）；把 AdamW m/v 下沉 SSD（12 B/参）后理论上限约 **1.67B**。
 - 8GB 留 2GB 给激活/系统 → 单层 `d` 上限约 15,800（理论），d=2048/4096 时单层 bf16 仅 0.10/0.40 GB。
 
 ## 2. 实测（RTX 5060 Laptop 8GB，tiny shakespeare 字节级）
@@ -47,7 +49,7 @@
 
 - MemHive 峰值显存恒为 **40.9 MB**，与层数无关（回归斜率≈0）；RSS 线性增长（约 15 MB/层）。
 - 全 GPU 峰值显存线性增长（约 32 MB/层），256 层时 8259.7 MB 已超 8GB 卡可用显存。
-- **交叉点在约 230–256 层、180–200M 参数（d=256）**——这就是“1TB 内存买模型规模”的实测证据。
+- **交叉点在约 230–256 层、180–200M 参数（d=256）**——这就是“主机内存买模型规模”的实测证据（与 1TB 磁盘无关；32GB 内存下该规模 RSS 仅 3.8GB）。
 
 ### EMA 配对多 seed（同初始化、同 token，800/1600 步）
 
@@ -64,6 +66,10 @@
 
 - `memhive/model.py`：模型定义（RMSNorm + RoPE + 因果自注意力 + SwiGLU）
 - `memhive/engine.py`：MemHiveTrainer（主机 fp32 主权重/梯度/AdamW/EMA、逐层 bf16 前向与重算反向、可选双缓冲预取、流式 eval_loss）
+- `memhive/storage.py`：Tier-2 存储层（跨卷分片检查点 `save_checkpoint/load_checkpoint` + sha256 校验 + 原子 manifest、`DiskOptimizerState` 跨卷 memmap 优化器状态）
+- `bench/ckpt_bench.py` + `bench/disk_bw.py`：检查点正确性/跨卷加速基准、磁盘带宽基准
+- `bench/quant_opt_test.py` + `results/quant_opt_test.json` + `results/quant_opt_L16.json`：8-bit 块量化磁盘优化器（`QuantizedDiskOptimizerState`，`MemHiveTrainer(..., disk_optim_quant=True)`）与 fp32 对照；落盘体积 4x 更小，质量持平，每步量化开销 +46–178 ms
+- `docs/architecture_4tier.md`：四层存储架构（8GB VRAM + 32GB RAM + 4 卷 SSD）
 - `bench/train_shakespeare.py`：端到端训练 + 全 GPU 基线
 - `bench/scaling.py`：深度/显存/内存扩展审计
 - `bench/ema_paired.py`：配对多 seed EMA 对照
@@ -86,6 +92,9 @@ python bench\test_manual_bwd.py --steps 400
 python bench\breakdown.py --steps 20
 python bench\scaling.py --layers_list 4 16 64 128 256 --steps 3
 python bench\ema_paired.py --steps 1600 --seeds 0 1 2 --decays 0.99 0.999 --warmup
+# Tier-2：跨盘检查点 + 磁盘优化器（E/F 为临时目录；C 盘不写）
+python bench\train_shakespeare.py --layers 4 --batch 8 --steps 100 --ema 0.99 --manual_bwd --cuda_graph --disk_optim E:/memhive_bench_tmp/opt,F:/memhive_bench_tmp/opt --disk_optim_name run1 --ckpt_dir results/ckpt_run --ckpt_volumes E:/memhive_bench_tmp/ckpt,F:/memhive_bench_tmp/ckpt --ckpt_every 50 --ckpt_shard_mb 16
+python bench\ckpt_bench.py --layers 64 --d 256 --shard-mb 16 --reps 2 --out results/ckpt_bench_L64.json
 ```
 依赖：Python 3.12、PyTorch 2.11（CUDA）、psutil。
 
@@ -133,3 +142,27 @@ python bench\ema_paired.py --steps 1600 --seeds 0 1 2 --decays 0.99 0.999 --warm
 - Horizon-LM, arXiv:2602.04816（已撤稿，反例：吞吐/显存报告须可复现）
 - ZeRO-Offload, https://www.deepspeed.ai/tutorials/zero-offload/
 - EMA: arXiv:2411.18704；BEMA: arXiv:2508.00180
+
+## 8. 容量规划、第一版小模型与本地交互服务（2026-12-23 新增）
+
+### 8.1 容量规划器 `memhive/planner.py`
+- 输入本机实测资源（RAM/VRAM/磁盘卷），输出每个训练状态张量的放置位置（VRAM/RAM/SSD）、可装下的最大参数量、E/F 训练盘分配与瓶颈估计。
+- `python -X utf8 -m memhive.planner --json results\capacity_plan_EF.json`
+- 当前模型（d=384, 8 层, 6 头, ff=1024, vocab=4096, seq=256, batch=32）：17.308M 参数，VRAM 估计 268.9MB / 实测峰值 639MB，RAM 估计 1.76GB / 实测 RSS ~2.9GB；E+F 400GB 中本模型只用 3.7GB，余 396.27GB。理论上限（公式推算未实测）：全 RAM 无 EMA ~1.04B 参数、开 EMA ~832M、m/v 下沉 int8 ~1.39B。详见 `docs/capacity_plan_EF.md`。
+
+### 8.2 第一版小模型（TinyStories 语料，17.3M 参数）
+- 训练脚本 `bench/train_tinystories.py`，产物在 `results/run2/`：`ckpt_best.pt`、`ckpt_final.pt`、`tokenizer.json`、`valid_tokens.bin`、`train_part3.log`。
+- 配置：vocab=4096、d=384、8 层、6 头、ff=1024、seq=256、batch=32、lr=6e-4、EMA 0.99、manual_bwd + cuda_graph。实测 ~50k tok/s、峰值显存 639MB、RSS ~2.9GB。
+- 验证集 loss（val_ema）：step4000 1.5777 → 5000 1.5721 → 6000 1.5374 → 7000 1.5123 → 7500 1.5021 → 8150 1.4765；续训 `train_part3.log` 到 step 10400 时 val_ema 1.4829（仍在收敛）。
+- **内存泄漏教训（已修复）**：`MemHiveTrainer` 的主权重是普通主机张量，但用 `tr.emb.copy_(base.tok_emb.weight)` 从 `nn.Module` 参数（requires_grad=True）拷贝初始化时，PyTorch 会把 destination 的 requires_grad 翻成 True，之后每步建 autograd 图、CPU 内存每步涨 ~80MB，最终在 `_adamw(self.head, ...)` 分配 6MB 时 OOM（step 7350）。修复：`memhive/engine.py` 构造后对 `emb/head/normf/flat_params` 调 `requires_grad_(False)`；`bench/train_tinystories.py` 的初始化拷贝包 `torch.no_grad()` 且 `.detach()`。复测 RSS 稳定在 1.7GB 左右（150 步无增长）。诊断脚本 `bench/leak_probe.py`、`bench/mem_probe2-4.py`。
+
+### 8.3 本地交互服务 `memhive/server.py`
+- FastAPI 单页聊天（暗色 UI，温度/top-k/top-p/max_new/seed 控件，SSE 逐 token 流式），带 KV cache 推理（`memhive/infer.py`，`use_cache=True` 默认）。
+- 启动：
+  ```powershell
+  $env:PYTHONPATH="D:\DeepSeek对话\memhive_repo"
+  python -X utf8 -m memhive.server --ckpt results\run2\ckpt_best.pt --tok results\run2\tokenizer.json --port 7860
+  ```
+- 接口：`GET /api/info`（参数/步数/val/设备/显存）、`POST /api/generate`（JSON `{prompt, max_new, temperature, top_k, top_p, seed}`，返回 `text/event-stream`，事件 `{"token": ...}` 与 `{"done": true, "n_new", "elapsed_s", "tok_s"}`）。
+- 冒烟 `bench/server_smoke.py`：120 tokens / 7.43s ≈ 16.1 tok/s（含首 token 前 ~5.4s 的模型/KV 预热），文本通顺。
+- 注意：服务启动时加载指定 ckpt，训练更新后需重启服务指向新 `ckpt_best.pt`；训练与推理同时跑会争用内存/显存（训练 639MB + 推理 35MB 显存，RSS 各 2–3GB）。

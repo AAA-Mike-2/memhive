@@ -132,9 +132,14 @@ def main():
     ap.add_argument("--tokens-file", type=str, default=None)
     ap.add_argument("--resume", type=str, default=None)
     ap.add_argument("--save-optim", action="store_true")
+    ap.add_argument("--manual_bwd", action="store_true", help="hand-written stateless layer backward")
+    ap.add_argument("--cuda_graph", action="store_true", help="CUDA Graph replay of the manual layer template")
+    ap.add_argument("--async_grad", action="store_true", help="pinned async gradient D2H staging")
+    ap.add_argument("--ckpt_dir", type=str, default="", help="where ckpt_*.pt are written (default: --out)")
     ap.add_argument("--init-step", type=int, default=0)
     ap.add_argument("--start-step", type=int, default=0)
     ap.add_argument("--no_save_tokens", action="store_true")
+    ap.add_argument("--gc_every", type=int, default=0, help="call gc.collect() every N steps (memory-leak mitigation)")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     tok_path = args.tok_file or os.path.join(args.out, "tokenizer.json")
@@ -173,10 +178,14 @@ def main():
     print(f"model params {nparams/1e6:.3f}M d={args.d} layers={args.layers} heads={args.heads} "
           f"seq={args.seq} batch={args.batch} steps={args.steps}", flush=True)
 
-    tr = MemHiveTrainer(cfg, lr=args.lr, prefetch=args.prefetch, seed=args.seed, ema_decay=args.ema)
-    tr.emb.copy_(base.tok_emb.weight); tr.head.copy_(base.head.weight); tr.normf.copy_(base.norm_f.weight)
-    for l, layer in enumerate(base.layers):
-        tr.flat_params[l].copy_(flatten_layer(layer))
+    ckpt_dir = args.ckpt_dir or args.out
+    os.makedirs(ckpt_dir, exist_ok=True)
+    tr = MemHiveTrainer(cfg, lr=args.lr, prefetch=args.prefetch, seed=args.seed, ema_decay=args.ema,
+                        manual_bwd=args.manual_bwd, cuda_graph=args.cuda_graph, async_grad=args.async_grad)
+    with torch.no_grad():
+        tr.emb.copy_(base.tok_emb.weight.detach()); tr.head.copy_(base.head.weight.detach()); tr.normf.copy_(base.norm_f.weight.detach())
+        for l, layer in enumerate(base.layers):
+            tr.flat_params[l].copy_(flatten_layer(layer).detach())
     del base
     if args.resume and os.path.exists(args.resume):
         ck = torch.load(args.resume, map_location="cpu", weights_only=False)
@@ -213,11 +222,20 @@ def main():
         tr.lr = lr_at(gstep, args.start_step + args.steps, args.lr)
         loss = tr.train_step(train_stream.batch())
         losses.append(loss)
+        if getattr(args, "gc_every", 0) and (s + 1) % args.gc_every == 0:
+            import gc
+            gc.collect()
         if (s + 1) % 50 == 0:
             dt = time.time() - t_start
             tok_s = (s + 1) * args.batch * args.seq / dt
+            rss = 0.0
+            try:
+                import psutil
+                rss = psutil.Process().memory_info().rss / 2**30
+            except Exception:
+                pass
             print(f"step {gstep+1:5d} train {loss:.4f} lr {tr.lr:.2e} {tok_s:.0f} tok/s "
-                  f"elapsed {dt:.0f}s peak {torch.cuda.max_memory_allocated()/1e6:.0f}MB", flush=True)
+                  f"elapsed {dt:.0f}s peak {torch.cuda.max_memory_allocated()/1e6:.0f}MB rss {rss:.2f}GB", flush=True)
         if (s + 1) % args.eval_every == 0 or s + 1 == args.steps:
             val_live = tr.eval_loss(val_batches, use_ema=False)
             val_ema = tr.eval_loss(val_batches, use_ema=True) if tr.ema is not None else float("nan")
@@ -225,7 +243,7 @@ def main():
                   f"val_ema {val_ema:.4f} (ppl {math.exp(val_ema):.1f})", flush=True)
             if val_ema < best:
                 best = val_ema
-                save(tr, cfg, tok_path, args.out, gstep + 1, val_live, val_ema, "best",
+                save(tr, cfg, tok_path, ckpt_dir, gstep + 1, val_live, val_ema, "best",
                      save_optim=args.save_optim)
     wall = time.time() - t_start
     result = {"params": nparams, "args": vars(args), "wall_s": wall,
@@ -236,7 +254,7 @@ def main():
     print(f"done wall {wall:.1f}s  {result['tok_s']:.0f} tok/s  peak {result['peak_vram_mb']:.1f}MB", flush=True)
     with open(os.path.join(args.out, "train_result.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
-    save(tr, cfg, tok_path, args.out, args.start_step + args.steps, val_live, val_ema, "final",
+    save(tr, cfg, tok_path, ckpt_dir, args.start_step + args.steps, val_live, val_ema, "final",
          save_optim=args.save_optim)
     tr.close()
 

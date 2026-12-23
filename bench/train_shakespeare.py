@@ -84,6 +84,13 @@ def main():
     ap.add_argument("--manual_bwd", action="store_true", help="use hand-written stateless layer backward")
     ap.add_argument("--async_grad", action="store_true", help="pinned async gradient D2H staging")
     ap.add_argument("--cuda_graph", action="store_true", help="CUDA Graph replay of the manual layer template")
+    ap.add_argument("--disk_optim", type=str, default="", help="comma-separated volume roots for disk-backed Adam m/v")
+    ap.add_argument("--disk_optim_name", type=str, default="run")
+    ap.add_argument("--ckpt_dir", type=str, default="", help="sharded checkpoint index dir")
+    ap.add_argument("--ckpt_volumes", type=str, default="", help="comma-separated volume roots for checkpoint shards")
+    ap.add_argument("--ckpt_every", type=int, default=0)
+    ap.add_argument("--ckpt_shard_mb", type=int, default=16)
+    ap.add_argument("--resume_from", type=str, default="", help="checkpoint name in --ckpt_dir to resume from")
     args = ap.parse_args()
 
     cfg = ModelConfig(vocab=args.vocab, d_model=args.d, n_layers=args.layers,
@@ -104,7 +111,9 @@ def main():
 
     rss0 = rss_mb()
     tr = MemHiveTrainer(cfg, lr=args.lr, prefetch=args.prefetch, seed=args.seed, ema_decay=args.ema,
-                        manual_bwd=args.manual_bwd, async_grad=args.async_grad, cuda_graph=args.cuda_graph)
+                        manual_bwd=args.manual_bwd, async_grad=args.async_grad, cuda_graph=args.cuda_graph,
+                        disk_optim=[x.strip() for x in args.disk_optim.split(",") if x.strip()] or None,
+                        disk_optim_name=args.disk_optim_name)
     tr.emb.copy_(base.tok_emb.weight); tr.head.copy_(base.head.weight); tr.normf.copy_(base.norm_f.weight)
     for l, layer in enumerate(base.layers):
         tr.flat_params[l].copy_(flatten_layer(layer))
@@ -134,6 +143,14 @@ def main():
     torch.cuda.reset_peak_memory_stats()
     losses = []
     t0 = time.perf_counter()
+    ckpt_vols = None
+    if args.ckpt_dir and args.ckpt_volumes:
+        from memhive import storage as S
+        ckpt_vols = S.make_volumes([x.strip() for x in args.ckpt_volumes.split(",") if x.strip()])
+        if args.resume_from:
+            rr = S.load_checkpoint(tr, args.ckpt_dir, args.resume_from)
+            print(f"resumed from {args.resume_from}: {rr.total_bytes/1e6:.1f}MB in {rr.wall_s:.2f}s "
+                  f"verified={rr.verified} opt_step={tr.opt_step}", flush=True)
     for s in range(args.steps):
         mb_idx = train_batches[s * args.accum:(s + 1) * args.accum]
         loss = tr.train_step(mb_idx)
@@ -143,6 +160,11 @@ def main():
             ema = tr.eval_loss(val_batches, use_ema=True) if tr.ema is not None else float("nan")
             print(f"step {s+1:4d} train {loss:.4f} val_live {live:.4f} (ppl {math.exp(live):.2f}) "
                   f"val_ema {ema:.4f} (ppl {math.exp(ema):.2f})", flush=True)
+        if ckpt_vols is not None and args.ckpt_every and (s + 1) % args.ckpt_every == 0:
+            sr = S.save_checkpoint(tr, args.ckpt_dir, f"step{s+1}", ckpt_vols,
+                                   shard_bytes=args.ckpt_shard_mb << 20)
+            print(f"  ckpt step{s+1}: {sr.total_bytes/1e6:.1f}MB {sr.shards} shards "
+                  f"{sr.wall_s:.2f}s ({sr.throughput_mb_s:.0f} MB/s)", flush=True)
     wall = time.perf_counter() - t0
     peak = torch.cuda.max_memory_allocated() / 1e6
     final_live = tr.eval_loss(val_batches, use_ema=False)

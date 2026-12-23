@@ -1,0 +1,45 @@
+{
+  "layers": 16,
+  "d": 256,
+  "steps": 30,
+  "runs": {
+    "ram": {
+      "wall_s": 3.0814230000032694,
+      "ms_step": 102.71410000010899,
+      "val_live": 3.3492608666419983,
+      "val_ema": 3.325839936733246,
+      "train_first": 5.518884658813477,
+      "train_last": 3.3480417728424072,
+      "rss_mb": 1628.0576,
+      "opt_step": 30,
+      "peak_vram_mb": 44.331008
+    },
+    "disk_fp32": {
+      "wall_s": 1.9038470999948913,
+      "ms_step": 63.46156999982971,
+      "val_live": 3.3492608666419983,
+      "val_ema": 3.325839936733246,
+      "train_first": 5.518884658813477,
+      "train_last": 3.3480417728424072,
+      "rss_mb": 2032.779264,
+      "opt_step": 30,
+      "peak_vram_mb": 58.873344,
+      "persisted_opt_bytes": 101713920
+    },
+    "disk_int8": {
+      "wall_s": 7.235781000003044,
+      "ms_step": 241.19270000010147,
+      "val_live": 3.3504214882850647,
+      "val_ema": 3.325600504875183,
+      "train_first": 5.518884658813477,
+      "train_last": 3.350992441177368,
+      "rss_mb": 1936.244736,
+      "opt_step": 30,
+      "peak_vram_mb": 67.393024,
+      "persisted_opt_bytes": 25527816,
+      "persisted_opt_bytes_per_param": 2.028768539428711
+    }
+  },
+  "int8_vs_fp32_disk_val_ema_delta": -0.00023943185806274414,
+  "ram_vs_fp32_disk_bit_exact": true
+}

@@ -5,3 +5,10 @@ results/_smoke_*
 
 data/
 results/_tmp_*
+
+results/run2/*.pt
+results/speed_probe/*.pt
+results/speed_probe2/*.pt
+results/leak_probe_ckpt/*.pt
+results/speed_probe*/*.bin
+
