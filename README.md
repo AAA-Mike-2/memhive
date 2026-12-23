@@ -71,6 +71,8 @@
 - `memhive/agency.py` + `bench/train_agency.py` + `docs/agency.md`：时钟驱动内部动力学与能动性（ClockStream）
 - `memhive/clockdiag.py` + `bench/calibrate_clock.py` + `docs/clock_conditioning.md`：时钟条件依赖度 C 的校准套件（三档已知信息量 HMM + 精确真值 MI + 置换/边缘基线）
 - `bench/check_counterfactual.py`：动作反事实检查
+- `memhive/emotion.py` + `bench/emotion_test.py` + `bench/emotion_compare.py`：权重级情绪条件化原型（机制验证，尚未接入训练）
+- `bench/audit_emotion_time.py` + `docs/emotion_time_audit.md`：情绪与时间（时钟）模块诊断：数值/因果证据、API 故障、绝对时间外推失效点与接入缺口
 - `results/`：原始结果 JSON 与日志
 
 ## 5. 运行

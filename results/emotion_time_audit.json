@@ -1,0 +1,47 @@
+{
+  "emotion": {
+    "identity_max_logit_diff": 0.0,
+    "linearity_max_residual": 5.820766091346741e-10,
+    "causal_max_logit_diff": 0.062152400612831116,
+    "causal_mean_logit_diff": 0.006107363384217024,
+    "gradient_rel_err": 0.005985331632653061,
+    "adapter_params": 8,
+    "adapter_params_with_grad": 8,
+    "api": {
+      "effective_forward": "NotImplementedError: ",
+      "apply_to_model": "TypeError: MemHiveLM.forward() missing 1 required positional argument: 'idx'"
+    },
+    "referenced_in": []
+  },
+  "time": {
+    "feature_shape": [
+      8,
+      9
+    ],
+    "period4_max_diff_sincos": 2.606730731713469e-06,
+    "drift_per_4ticks": 0.004000000189989805,
+    "params": 91300,
+    "use_clock": true,
+    "ce_true": 2.2938849925994873,
+    "ce_zeroed": 3.1377649307250977,
+    "ce_phase_perm": 3.4646363258361816,
+    "ce_plus1": 3.9271187782287598,
+    "ce_plus2": 3.53004789352417,
+    "oracle_nll": 2.261581167578697,
+    "delta_zero_minus_true": 0.8438799381256104,
+    "offset_sweep": {
+      "0": 2.2938849925994873,
+      "100": 2.2942850589752197,
+      "500": 2.303391456604004,
+      "1000": 2.3126206398010254,
+      "2000": 2.365467071533203,
+      "3000": 2.4633982181549072,
+      "5000": 2.739006280899048,
+      "8000": 3.1040842533111572,
+      "10000": 3.3041179180145264,
+      "20000": 3.624972105026245,
+      "50000": 3.6126811504364014
+    },
+    "ce_wrapped_10000": 2.2938785552978516
+  }
+}
