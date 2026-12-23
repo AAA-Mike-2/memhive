@@ -172,6 +172,49 @@ class _Prefetcher:
         self.thread.join()
 
 
+class _GradStager:
+    """Bounded ring of pinned host buffers for asynchronous gradient D2H.
+
+    Each layer's backward ends with ``cat(grads) -> host``.  With a blocking
+    ``.cpu()`` the host waits for the GPU at *every* layer, which leaves the
+    GPU idle between layers while the host re-fills the launch queue.  Here the
+    copy is issued ``non_blocking=True`` into a pinned buffer and an event is
+    recorded; the host only waits when the ring reuses that slot (or at the end
+    of the step, in ``flush``).  Staging memory is bounded by ``n_slots`` layer
+    gradients, independent of depth.
+    """
+
+    def __init__(self, cfg: ModelConfig, dtype: torch.dtype, device, n_slots: int = 4):
+        self.n_slots = n_slots
+        self.dtype = dtype
+        n = layer_numel(cfg)
+        self.host = [torch.empty(n, dtype=dtype, pin_memory=True) for _ in range(n_slots)]
+        self.ev = [torch.cuda.Event() for _ in range(n_slots)]
+        self.busy = [False] * n_slots
+        self.layer = [0] * n_slots
+        self.next = 0
+
+    def _drain(self, slot: int, grads: List[torch.Tensor]):
+        if not self.busy[slot]:
+            return
+        self.ev[slot].synchronize()
+        grads[self.layer[slot]].add_(self.host[slot].float())
+        self.busy[slot] = False
+
+    def push(self, gcat: torch.Tensor, layer: int, grads: List[torch.Tensor]):
+        slot = self.next % self.n_slots
+        self.next += 1
+        self._drain(slot, grads)
+        self.host[slot].copy_(gcat, non_blocking=True)
+        self.ev[slot].record()
+        self.busy[slot] = True
+        self.layer[slot] = layer
+
+    def flush(self, grads: List[torch.Tensor]):
+        for slot in range(self.n_slots):
+            self._drain(slot, grads)
+
+
 class MemHiveTrainer:
     """Memory-centric trainer.
 
@@ -193,6 +236,7 @@ class MemHiveTrainer:
         ema_decay: float = 0.0,
         ema_warmup: bool = True,
         manual_bwd: bool = False,
+        async_grad: bool = False,
     ):
         torch.manual_seed(seed)
         self.cfg, self.device, self.dtype = cfg, torch.device(device), dtype
@@ -202,6 +246,7 @@ class MemHiveTrainer:
         self.ema_decay = ema_decay
         self.ema_warmup = ema_warmup
         self.manual_bwd = manual_bwd
+        self.async_grad = async_grad
         self.model = MemHiveLM(cfg)
         for p in self.model.parameters():
             p.requires_grad_(False)
@@ -231,6 +276,7 @@ class MemHiveTrainer:
         self.n_layers = cfg.n_layers
         self.opt_step = 0
         self._pref = _Prefetcher(cfg, dtype, device, n_slots) if prefetch else None
+        self._gstage = _GradStager(cfg, dtype, device) if async_grad else None
         cos, sin = build_rope(cfg.seq_len, cfg.head_dim, torch.device("cpu"))
         self._cos = cos.to(device); self._sin = sin.to(device)
         self._mask = torch.full((cfg.seq_len, cfg.seq_len), float("-inf"), device=device, dtype=dtype).triu(1)
@@ -439,9 +485,14 @@ class MemHiveTrainer:
                 # one D2H transfer per layer instead of one per parameter tensor:
                 # the per-tensor .cpu() calls each sync the stream and cost
                 # ~1.7 ms/layer vs ~0.6 ms for a single concatenated copy.
-                gcat = torch.cat([gi.detach().reshape(-1) for gi in grads[1:]]).cpu()
-                gflat.add_(gcat.float())
+                gcat = torch.cat([gi.detach().reshape(-1) for gi in grads[1:]])
+                if self._gstage is not None:
+                    self._gstage.push(gcat, l, self.flat_grads)
+                else:
+                    gflat.add_(gcat.cpu().float())
                 dh = grads[0].detach()
+            if self._gstage is not None:
+                self._gstage.flush(self.flat_grads)
             emb = F.embedding(x_ids, emb_w)
             g_emb = torch.autograd.grad(emb, [emb_w], grad_outputs=dh.to(emb.dtype))[0]
             self.emb_grad.add_(g_emb.detach().float().cpu())

@@ -114,6 +114,11 @@ python bench\ema_paired.py --steps 1600 --seeds 0 1 2 --decays 0.99 0.999 --warm
 - 回归测试：`python bench\test_manual_bwd_parity.py`（fp32 单层 <1e-5 断言）；逐阶段耗时：`python bench\breakdown.py`；端到端对照：`python bench\test_manual_bwd.py --steps 400`；多 seed 配对：`python bench\paired_ab.py --seeds 30 --steps 400`。
 - 已弃用路径：`D:\DeepSeek对话\memhive` 旧目录；当前仓库与数据在 `D:\DeepSeek对话\memhive_repo`。
 
+### 2.2 传输瓶颈定位与异步梯度暂存（位级无损，收益 0.5–4.6%）
+- `bench/timeline.py` 用 CUDA event 在阶段边界拆账（不中途同步）：4 层 manual wall 27.19 ms/step 中 **bwd_grad_d2h 12.43 ms（45.7%）、fwd_act_d2h 4.68 ms（17.2%）、bwd_w_h2d 3.10 ms（11.4%）**，GPU 计算（bwd_layer+fwd_layer）仅 3.86 ms，主机暴露 0.26 ms（16 层 manual 168.68 ms 中 bwd_grad_d2h 84.10 ms）。
+- `engine.py` 新增 `_GradStager`（`async_grad=True`）：梯度非阻塞拷贝到 4 槽 pinned 环形缓冲 + event，槽位复用/步末才同步累加；与同步路径 **10 步后 9 个张量 max diff = 0**。
+- 5 seed ABBA 配对（100 步、manual、d256）：4 层 sync/prefetch 关 1.005x、开 1.046x；16 层关 1.015x、开 1.038x；val 完全相同，峰值显存不变。收益小是因为 GPU 实际很少空转——下一步应做层激活/权重 H2D/D2H 的 CUDA event 双缓冲（d5234:1），Triton 融合（d5875:0）暂缓（本机无 triton 发行版，且瓶颈不在计算）。
+
 ## 7. 参考
 
 - MegaTrain, arXiv:2604.05091（主机内存存状态、逐层流式、双缓冲、无状态层模板）
