@@ -68,6 +68,8 @@
 - `bench/scaling.py`：深度/显存/内存扩展审计
 - `bench/ema_paired.py`：配对多 seed EMA 对照
 - `docs/architecture.md`：完整架构文档
+- `memhive/agency.py` + `bench/train_agency.py` + `docs/agency.md`：时钟驱动内部动力学与能动性（ClockStream）
+- `bench/check_counterfactual.py`：动作反事实检查
 - `results/`：原始结果 JSON 与日志
 
 ## 5. 运行
