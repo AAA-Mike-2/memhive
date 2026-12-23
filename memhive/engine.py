@@ -250,8 +250,8 @@ class MemHiveTrainer:
                     dict(layer.named_parameters())[k].copy_(self.flat_params[l][off:off + n].view(shape))
                     off += n
 
-    def state_dict_host(self) -> dict:
-        return {
+    def state_dict_host(self, include_optim: bool = False) -> dict:
+        state = {
             "flat_params": [p.clone() for p in self.flat_params],
             "emb": self.emb.clone(), "head": self.head.clone(), "normf": self.normf.clone(),
             "ema": None if self.ema is None else {
@@ -260,6 +260,36 @@ class MemHiveTrainer:
                 "steps": self.ema_steps,
             },
         }
+        if include_optim:
+            state["optim"] = {
+                "m": [t.clone() for t in self.m], "v": [t.clone() for t in self.v],
+                "emb_m": self.emb_m.clone(), "emb_v": self.emb_v.clone(),
+                "head_m": self.head_m.clone(), "head_v": self.head_v.clone(),
+                "normf_m": self.normf_m.clone(), "normf_v": self.normf_v.clone(),
+                "opt_step": self.opt_step,
+            }
+        return state
+
+    def load_host_state(self, state: dict):
+        """Inverse of state_dict_host: restore masters (+ EMA / optimizer if present)."""
+        with torch.no_grad():
+            for l in range(self.n_layers):
+                self.flat_params[l].copy_(state["flat_params"][l])
+            self.emb.copy_(state["emb"]); self.head.copy_(state["head"]); self.normf.copy_(state["normf"])
+            if self.ema is not None and state.get("ema") is not None:
+                e = state["ema"]
+                for l in range(self.n_layers):
+                    self.ema["flat"][l].copy_(e["flat"][l])
+                self.ema["emb"].copy_(e["emb"]); self.ema["head"].copy_(e["head"]); self.ema["normf"].copy_(e["normf"])
+                self.ema_steps = e.get("steps", 0)
+            opt = state.get("optim")
+            if opt is not None:
+                for l in range(self.n_layers):
+                    self.m[l].copy_(opt["m"][l]); self.v[l].copy_(opt["v"][l])
+                self.emb_m.copy_(opt["emb_m"]); self.emb_v.copy_(opt["emb_v"])
+                self.head_m.copy_(opt["head_m"]); self.head_v.copy_(opt["head_v"])
+                self.normf_m.copy_(opt["normf_m"]); self.normf_v.copy_(opt["normf_v"])
+                self.opt_step = int(opt.get("opt_step", self.opt_step))
 
     def _sync_from_ema(self, use_ema: bool):
         src = self.ema if use_ema else {"flat": self.flat_params, "emb": self.emb, "head": self.head, "normf": self.normf}
@@ -297,7 +327,7 @@ class MemHiveTrainer:
         mask = self._mask
         total, n = 0.0, 0
         for mb in range(idx.shape[0]):
-            x_ids = idx[mb].to(device)
+            x_ids = idx[mb].long().to(device)
             h = F.embedding(x_ids, emb)
             for l in range(self.n_layers):
                 w = unflatten_layer(src["flat"][l].to(device=device, dtype=dtype), cfg)
@@ -340,7 +370,7 @@ class MemHiveTrainer:
         n_mb = idx.shape[0]
 
         for mb in range(n_mb):
-            x_ids = idx[mb].to(device, non_blocking=True)
+            x_ids = idx[mb].long().to(device, non_blocking=True)
             # ---------------- forward ----------------
             t0 = time.perf_counter()
             tokens: Dict[int, int] = {}
