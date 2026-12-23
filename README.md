@@ -110,8 +110,8 @@ python bench\ema_paired.py --steps 1600 --seeds 0 1 2 --decays 0.99 0.999 --warm
 | fp32 单层梯度相对误差 | — | dx 6.2e-8，参数 ≤3.3e-7 |
 
 - 加速 1.07–1.16x（16 层 1.07x、d=512 1.13x、d=256/4 层 1.16x）；瓶颈回到 GPU 计算本身。
-- 质量差异是 bf16 舍入路径差异（同 seed 参数差 0.49、末步 loss 差 0.024；auto 两 seed 间也有 2.2510 vs 2.2247 的同量级差），**不劣于 bf16 噪声，但“等价”需多 seed 统计**。
-- 回归测试：`python bench\test_manual_bwd_parity.py`（fp32 单层 <1e-5 断言）；逐阶段耗时：`python bench\breakdown.py`；端到端对照：`python bench\test_manual_bwd.py --steps 400`。
+- 质量差异是 bf16 舍入路径差异：**30 seed 配对 ABBA**（400 步、同初始化同 batch、交替运行顺序）中位加速 1.172x（95% CI [1.160, 1.180]），val_live 配对差均值 −0.0024、95% CI [−0.0156, +0.0106]，manual 更好/持平/更差 15/4/11；**非劣界 +0.02 nats 通过、+0.01 不通过**，不能宣称逐位等价。结果见 `results/paired_ab_pooled30.json`。
+- 回归测试：`python bench\test_manual_bwd_parity.py`（fp32 单层 <1e-5 断言）；逐阶段耗时：`python bench\breakdown.py`；端到端对照：`python bench\test_manual_bwd.py --steps 400`；多 seed 配对：`python bench\paired_ab.py --seeds 30 --steps 400`。
 - 已弃用路径：`D:\DeepSeek对话\memhive` 旧目录；当前仓库与数据在 `D:\DeepSeek对话\memhive_repo`。
 
 ## 7. 参考

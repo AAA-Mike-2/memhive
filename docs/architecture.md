@@ -115,10 +115,11 @@ SwiGLU MLP 的前向中间量显式返回，反向全部用普通张量算子写
 | 400 | 31.56 | 27.14 | 1.16x | 41.7 → 52.7 MB | 2.322 / 2.346 |
 
 - 400 步完整 `train_shakespeare.py`（EMA 0.99）：auto seed0 wall 13.53 s、val_live 2.2247 / EMA 2.1796；manual seed0 wall 11.81 s、val_live 2.2777 / EMA 2.1945；manual seed1 wall 11.82 s、val_live 2.2513 / EMA 2.1957；auto seed1 wall 13.83 s、val_live 2.2510 / EMA 2.2261。
-- 质量差异（末步 loss 差 0.024，同 seed 参数差 0.49）来自 bf16 下反向顺序不同带来的舍入路径差异：fp32 单层逐张量误差 ~1e-7，轨迹差异中段最大 0.117、末段回落到 ~0.008；同量级差异在 auto 两个 seed 之间也存在（2.2510 vs 2.2247）。要下“等价”结论需多 seed 统计，当前只能说不劣于 bf16 舍入噪声。
+- 质量差异（末步 loss 差 0.024，同 seed 参数差 0.49）来自 bf16 下反向顺序不同带来的舍入路径差异：fp32 单层逐张量误差 ~1e-7，轨迹差异中段最大 0.117、末段回落到 ~0.008；同量级差异在 auto 两个 seed 之间也存在（2.2510 vs 2.2247）。
+- **30 seed 配对 ABBA 实验**（`bench/paired_ab.py`，400 步、bf16、无 EMA、seed 0–29、同初始化同 batch、按 seed 交替先 auto 后 manual 与反之，`results/paired_ab_pooled30.json`）：auto 中位 32.50 ms/step、manual 27.73 ms/step，**加速中位 1.172x，bootstrap 95% CI [1.160, 1.180]**；val_live 均值 auto 2.2251 / manual 2.2227，配对差（manual−auto）均值 −0.0024，**95% CI [−0.0156, +0.0106]**；manual 更好/持平/更差 = 15/4/11（|Δ|<0.005 记持平），单 seed 最大差 ±0.077。**非劣界 +0.02 nats 通过（CI 上界 0.0106 < 0.02），更严的 +0.01 nats 不通过**；质量不劣于 bf16 舍入噪声，但不能宣称逐位等价。
 - 显存代价：手工反向把当前层的中间量（注意力权重、SwiGLU 激活等）显式留在 GPU，峰值从 41.7 MB 升到 52.7 MB（+11 MB，与层数无关）；层数/宽度扩展时该增量按单层激活大小增长，仍只与一层有关。
 - 缩放：16 层 d=256 时 auto 117.55 → manual 109.38 ms（1.07x）；d=512/4 层 auto 64.93 → manual 57.58 ms（1.13x，峰值 73.7 → 96.1 MB）。当前瓶颈已回到 GPU 计算本身（16 层时 bwd_layer_autograd 65 ms 占 107 ms 中的大头），D2H/H2D 合计 ~15 ms 是下一块可压缩空间。
-- `bench/breakdown.py` 给出逐阶段耗时；`bench/test_manual_bwd.py` 做单层 parity + 交替计时；`bench/train_shakespeare.py --manual_bwd` 跑完整训练。
+- `bench/breakdown.py` 给出逐阶段耗时；`bench/test_manual_bwd.py` 做单层 parity + 交替计时；`bench/train_shakespeare.py --manual_bwd` 跑完整训练；`bench/paired_ab.py --seeds 30 --steps 400` 做多 seed 配对非劣检验。
 
 ## 7. 参考
 
