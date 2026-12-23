@@ -23,6 +23,7 @@ import torch
 import torch.nn.functional as F
 
 from .model import ModelConfig, MemHiveLM, TransformerLayer, build_rope, apply_rope
+from .layer_template import layer_forward_ctx, layer_backward
 
 
 def layer_param_shapes(cfg: ModelConfig) -> Dict[str, tuple]:
@@ -191,6 +192,7 @@ class MemHiveTrainer:
         n_slots: int = 2,
         ema_decay: float = 0.0,
         ema_warmup: bool = True,
+        manual_bwd: bool = False,
     ):
         torch.manual_seed(seed)
         self.cfg, self.device, self.dtype = cfg, torch.device(device), dtype
@@ -199,6 +201,7 @@ class MemHiveTrainer:
         self.n_slots = n_slots
         self.ema_decay = ema_decay
         self.ema_warmup = ema_warmup
+        self.manual_bwd = manual_bwd
         self.model = MemHiveLM(cfg)
         for p in self.model.parameters():
             p.requires_grad_(False)
@@ -411,25 +414,33 @@ class MemHiveTrainer:
             if self._pref is not None:
                 tokens[self.n_layers - 1] = self._prefetch_submit(self.n_layers - 1)
             for l in range(self.n_layers - 1, -1, -1):
-                h_in = hs[l].to(device).detach().requires_grad_(True)
+                h_in = hs[l].to(device).detach()
                 if self._pref is not None:
                     buf = self._prefetch_get(tokens[l])
-                    w = {k: v.detach().requires_grad_(True) for k, v in unflatten_layer(buf, cfg).items()}
+                    w = {k: v.detach() for k, v in unflatten_layer(buf, cfg).items()}
                     if l - 1 >= 0:
                         tokens[l - 1] = self._prefetch_submit(l - 1)
                 else:
                     buf = self.flat_params[l].to(device=device, dtype=dtype)
-                    w = {k: v.detach().requires_grad_(True) for k, v in unflatten_layer(buf, cfg).items()}
-                out = layer_forward(h_in, w, cfg, self._cos, self._sin, self._mask)
-                grads = torch.autograd.grad(out, [h_in] + list(w.values()), grad_outputs=dh.to(out.dtype))
+                    w = {k: v.detach() for k, v in unflatten_layer(buf, cfg).items()}
+                if self.manual_bwd:
+                    # stateless template: plain-ops forward-with-context + hand-written backward
+                    _, ctx = layer_forward_ctx(h_in, w, cfg, self._cos, self._sin, self._mask)
+                    dh, grads = layer_backward(dh, h_in, w, ctx, cfg)
+                    grads = [dh] + [grads[k] for k in w.keys()]
+                else:
+                    h_in.requires_grad_(True)
+                    w = {k: v.requires_grad_(True) for k, v in w.items()}
+                    out = layer_forward(h_in, w, cfg, self._cos, self._sin, self._mask)
+                    grads = torch.autograd.grad(out, [h_in] + list(w.values()), grad_outputs=dh.to(out.dtype))
                 if self._pref is not None:
                     self._pref.release(tokens[l])
                 gflat = self.flat_grads[l]
-                off = 0
-                for gi in grads[1:]:
-                    n = gi.numel()
-                    gflat[off:off + n].add_(gi.detach().float().reshape(-1).cpu())
-                    off += n
+                # one D2H transfer per layer instead of one per parameter tensor:
+                # the per-tensor .cpu() calls each sync the stream and cost
+                # ~1.7 ms/layer vs ~0.6 ms for a single concatenated copy.
+                gcat = torch.cat([gi.detach().reshape(-1) for gi in grads[1:]]).cpu()
+                gflat.add_(gcat.float())
                 dh = grads[0].detach()
             emb = F.embedding(x_ids, emb_w)
             g_emb = torch.autograd.grad(emb, [emb_w], grad_outputs=dh.to(emb.dtype))[0]

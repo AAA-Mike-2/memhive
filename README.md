@@ -13,7 +13,7 @@
 
 单个训练步：
 1. 前向：逐层从主机内存取一层 bf16 权重，`no_grad` 计算，层输出 `h_l` 卸载回主机（不留 GPU autograd 图）；
-2. 反向：逆序逐层重算该层，`torch.autograd.grad` 取 `dh` 与该层梯度，梯度累加到主机 fp32；
+2. 反向：逆序逐层重算该层取 `dh` 与该层梯度，梯度累加到主机 fp32；默认 `torch.autograd.grad`，`manual_bwd=True` 走无状态层模板的手工反向（不建 autograd 图，见 2.1）；
 3. 优化器：AdamW 全部在主机 CPU 上更新，可选 EMA 影子权重（`d=min(decay,(1+t)/(10+t))`）。
 
 容量公式：
@@ -79,8 +79,11 @@
 ## 5. 运行
 
 ```powershell
-$env:PYTHONPATH="D:\DeepSeek对话\memhive;D:\DeepSeek对话\memhive\bench"
-python bench\train_shakespeare.py --steps 400 --batch 16 --seq 64 --ema 0.99 --prefetch --baseline
+$env:PYTHONPATH="D:\DeepSeek对话\memhive_repo"
+python bench\train_shakespeare.py --steps 400 --batch 16 --seq 64 --ema 0.99 --manual_bwd
+python bench\test_manual_bwd_parity.py
+python bench\test_manual_bwd.py --steps 400
+python bench\breakdown.py --steps 20
 python bench\scaling.py --layers_list 4 16 64 128 256 --steps 3
 python bench\ema_paired.py --steps 1600 --seeds 0 1 2 --decays 0.99 0.999 --warmup
 ```
@@ -92,6 +95,24 @@ python bench\ema_paired.py --steps 1600 --seeds 0 1 2 --decays 0.99 0.999 --warm
 - prefetch 线程版反而比同步版慢（25.4s vs 18.3s）：GIL 与逐层小 kernel 开销盖过拷贝重叠；需改 CUDA event 拆账与单线程流水。
 - 逐层 `autograd.grad` 的 Python 开销大（bwd 占大头）；下一步是**无状态层模板 + 显式反向**（MegaTrain, arXiv:2604.05091）与**主机 Adam 与 GPU 反向按层重叠**。
 - 尚未做 ZeRO-Offload / 激活检查点对照、多 seed 交叉配对。
+
+### 2.1 无状态层模板 + 手工反向（已落地）
+
+`memhive/layer_template.py` 用普通张量算子显式写出 RoPE / RMSNorm / 因果注意力 / SwiGLU MLP 的反向，单层前向+反向不再建 autograd 图；`MemHiveTrainer(..., manual_bwd=True)` 启用。两条路径共用“每层一次 `torch.cat(...).cpu()`”的梯度回传（原逐 tensor `.cpu()` 每层多 ~1.7 ms 同步）。
+
+| 指标 | auto（autograd.grad） | manual（手工反向） |
+|---|---|---|
+| 400 步 ms/step（d256/4L） | 31.56 | 27.14（1.16x） |
+| 400 步 wall（EMA0.99, seed0） | 13.53 s | 11.81 s |
+| 峰值显存 | 41.7 MB | 52.7 MB |
+| 400 步 val_live / EMA（seed0） | 2.2247 / 2.1796 | 2.2777 / 2.1945 |
+| 单层 fwd+bwd（bench/manual_bwd.py, 60 iters） | 5.114 ms | 2.194 ms（2.33x） |
+| fp32 单层梯度相对误差 | — | dx 6.2e-8，参数 ≤3.3e-7 |
+
+- 加速 1.07–1.16x（16 层 1.07x、d=512 1.13x、d=256/4 层 1.16x）；瓶颈回到 GPU 计算本身。
+- 质量差异是 bf16 舍入路径差异（同 seed 参数差 0.49、末步 loss 差 0.024；auto 两 seed 间也有 2.2510 vs 2.2247 的同量级差），**不劣于 bf16 噪声，但“等价”需多 seed 统计**。
+- 回归测试：`python bench\test_manual_bwd_parity.py`（fp32 单层 <1e-5 断言）；逐阶段耗时：`python bench\breakdown.py`；端到端对照：`python bench\test_manual_bwd.py --steps 400`。
+- 已弃用路径：`D:\DeepSeek对话\memhive` 旧目录；当前仓库与数据在 `D:\DeepSeek对话\memhive_repo`。
 
 ## 7. 参考
 

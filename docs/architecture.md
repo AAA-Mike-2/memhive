@@ -70,6 +70,7 @@ for micro-batch:
 - 3.28M 参数的 fp32 五项状态仅 65.5MB，**尚未验证 1TB 容量优势**；需要真实大模型 + 内存占用审计。
 - prefetch 线程版反而比同步版慢（25.4s vs 18.3s）：Python 线程竞争/GIL 与逐层小 kernel 开销盖过拷贝重叠；需要改为 CUDA event 拆账与单线程流水。
 - 逐层调用 `torch.autograd.grad` 的 Python 开销大（bwd 17.4s 占大头）；下一步采用**无状态层模板 + 显式反向**（MegaTrain, arXiv:2604.05091），并让主机 Adam 与 GPU 反向按层重叠。
+- 已落地无状态层模板的手工反向（见 6.2），单层前向+反向不再建 autograd 图；主机 Adam 与 GPU 反向重叠、CUDA event 预取仍待做。
 - 缺少 ZeRO-Offload / 激活检查点对照、多 seed、同 token 对照。
 
 ## 6.1 深度扩展审计（8GB 显存下的交叉点）
@@ -88,6 +89,36 @@ for micro-batch:
 - MemHive 峰值显存恒为 **40.9 MB**，与层数无关（回归斜率 b≈0）；主机 RSS 随层数线性增长（约 15 MB/层，含参数+梯度+m+v+激活检查点）。
 - 全 GPU 峰值显存线性增长（约 32 MB/层），在 **256 层（201.5M 参数）** 时达到 8259.7 MB，已超出 8GB 卡可用显存；MemHive 在该规模下仍只用 40.9 MB 显存 + 3.8 GB 主机内存。**交叉点在 ~230–256 层、约 180–200M 参数**（d=256 时），这就是“1TB 内存买模型规模”的实测证据。
 - 注意：MemHive 在此规模的吞吐尚未测（大层数时逐层 Python 开销上升）。
+
+## 6.2 无状态层模板 + 手工反向（MegaTrain 思路落地）
+
+`memhive/layer_template.py` 提供 `layer_forward_ctx(x, w, cfg, cos, sin, mask)` 与
+`layer_backward(dx_out, x, w, ctx, cfg)`：RoPE、RMSNorm、多头注意力（因果 mask）、
+SwiGLU MLP 的前向中间量显式返回，反向全部用普通张量算子写成，不再调用
+`torch.autograd.grad`、不保留 autograd 图。`MemHiveTrainer(..., manual_bwd=True)`
+在逐层循环里走这条路径，`False` 保持原 autograd 路径；两种路径共用“每层一次
+`torch.cat(...).cpu()`”的梯度回传（原逐 tensor `.cpu()` 每层多 ~1.7 ms 同步开销）。
+
+**数值正确性**
+
+| 精度 | dx | norm/wq/wk/wv/wo/norm2/w_gate | w_up/w_down |
+|---|---|---|---|
+| fp32（单层，对 autograd 参考） | 1e-7 | ≤3e-7 | 0 |
+| bf16（单层） | 2.2e-3 | 2.7e-3–6.2e-3 | 0 |
+
+**端到端吞吐**（d=256、4 层、seq=64、batch=16，`bench/test_manual_bwd.py`，auto/manual 交替测）
+
+| 步数 | auto ms/step | manual ms/step | 加速 | 峰值显存 auto→manual | 末步 loss auto / manual |
+|---|---|---|---|---|---|
+| 30 | 35.42 | 30.57 | 1.16x | 41.7 → 52.7 MB | 3.158 / 3.153 |
+| 200 | 31.17 | 26.98 | 1.16x | 41.7 → 52.7 MB | 2.464 / 2.535 |
+| 400 | 31.56 | 27.14 | 1.16x | 41.7 → 52.7 MB | 2.322 / 2.346 |
+
+- 400 步完整 `train_shakespeare.py`（EMA 0.99）：auto seed0 wall 13.53 s、val_live 2.2247 / EMA 2.1796；manual seed0 wall 11.81 s、val_live 2.2777 / EMA 2.1945；manual seed1 wall 11.82 s、val_live 2.2513 / EMA 2.1957；auto seed1 wall 13.83 s、val_live 2.2510 / EMA 2.2261。
+- 质量差异（末步 loss 差 0.024，同 seed 参数差 0.49）来自 bf16 下反向顺序不同带来的舍入路径差异：fp32 单层逐张量误差 ~1e-7，轨迹差异中段最大 0.117、末段回落到 ~0.008；同量级差异在 auto 两个 seed 之间也存在（2.2510 vs 2.2247）。要下“等价”结论需多 seed 统计，当前只能说不劣于 bf16 舍入噪声。
+- 显存代价：手工反向把当前层的中间量（注意力权重、SwiGLU 激活等）显式留在 GPU，峰值从 41.7 MB 升到 52.7 MB（+11 MB，与层数无关）；层数/宽度扩展时该增量按单层激活大小增长，仍只与一层有关。
+- 缩放：16 层 d=256 时 auto 117.55 → manual 109.38 ms（1.07x）；d=512/4 层 auto 64.93 → manual 57.58 ms（1.13x，峰值 73.7 → 96.1 MB）。当前瓶颈已回到 GPU 计算本身（16 层时 bwd_layer_autograd 65 ms 占 107 ms 中的大头），D2H/H2D 合计 ~15 ms 是下一块可压缩空间。
+- `bench/breakdown.py` 给出逐阶段耗时；`bench/test_manual_bwd.py` 做单层 parity + 交替计时；`bench/train_shakespeare.py --manual_bwd` 跑完整训练。
 
 ## 7. 参考
 
